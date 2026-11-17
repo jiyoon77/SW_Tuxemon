@@ -26,7 +26,7 @@ class FakeClient:
 
 VALID = {
     p.PVP_REQUEST: {"battle_id": "b1"},
-    p.PVP_ANSWER: {"battle_id": "b1", "accept": True},
+    p.PVP_ANSWER: {"battle_id": "b1", "accept": True, "party": [{"slug": "rockitten"}]},
     p.PVP_START: {"battle_id": "b1", "seed": 42, "host_party": [], "guest_party": []},
     p.PVP_ACTION: {"battle_id": "b1", "turn": 1, "kind": "tech", "slug": "ram", "target": 0},
     p.PVP_SYNC: {
@@ -67,6 +67,8 @@ BAD = [
     (p.PVP_REQUEST, {}),
     (p.PVP_REQUEST, {"battle_id": ""}),
     (p.PVP_ANSWER, {"battle_id": "b1", "accept": "yes"}),
+    (p.PVP_ANSWER, {"battle_id": "b1", "accept": True}),  # acceptance without party
+    (p.PVP_ANSWER, {"battle_id": "b1", "accept": True, "party": []}),
     (p.PVP_START, {"battle_id": "b1", "seed": "42", "host_party": [], "guest_party": []}),
     (p.PVP_START, {"battle_id": "b1", "seed": True, "host_party": [], "guest_party": []}),
     (p.PVP_ACTION, {**VALID[p.PVP_ACTION], "kind": "dance"}),

@@ -19285,3 +19285,34 @@ msgstr "Town Hall"
 
 msgid "flower_lady"
 msgstr "Flower Lady"
+
+# TEAM10 PVP ##
+msgid "pvp_menu"
+msgstr "PvP Battle"
+
+msgid "pvp_not_connected"
+msgstr "Host or join a multiplayer game first."
+
+msgid "pvp_no_players"
+msgstr "No other players are connected."
+
+msgid "pvp_busy"
+msgstr "You already have a PvP battle or request in progress."
+
+msgid "pvp_no_party"
+msgstr "You need at least one Tuxemon that can fight."
+
+msgid "pvp_request_sent"
+msgstr "Battle request sent to {name}."
+
+msgid "pvp_request_received"
+msgstr "{name} wants to battle you!"
+
+msgid "pvp_accept"
+msgstr "Accept"
+
+msgid "pvp_decline"
+msgstr "Decline"
+
+msgid "pvp_declined"
+msgstr "{name} declined the battle."

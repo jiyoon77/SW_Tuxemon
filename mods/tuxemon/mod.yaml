@@ -18,6 +18,7 @@ authors:
 
 startup_rules:
   - mods.tuxemon.rules.MyStartupRule
+  - mods.team10.rules.PvpStartupRule  # team10: PvP battle
 
 # The player's initial slugs
 starting_players: ["npc_red"]

@@ -81,6 +81,10 @@ def validate(interaction: str | None, payload: Any) -> dict[str, Any]:
 
     if interaction == PVP_ANSWER:
         _require(payload, "accept", lambda v: isinstance(v, bool), "a bool")
+        # team10 design change: the host needs the guest's party for
+        # PVP_START, so an acceptance carries it.
+        if payload["accept"]:
+            _require(payload, "party", lambda v: isinstance(v, list) and len(v) > 0, "a non-empty list")
     elif interaction == PVP_START:
         _require(payload, "seed", _is_int, "an int")
         _require(payload, "host_party", lambda v: isinstance(v, list), "a list")
