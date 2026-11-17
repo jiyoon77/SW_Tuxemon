@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from tuxemon.startup_rules import StartupRule
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 PVP_MENU_KEY = "pvp_menu"
+SAVE_MENU_KEY = "menu_save"
 _WRAPPED_FLAG = "_team10_pvp_wrapped"
 
 
@@ -51,8 +53,11 @@ def install_network_handlers() -> None:
     handlers[EventType.CLIENT_DISCONNECTED] = disconnected
 
 
-def add_pvp_menu_item(menu_manager: Any, callback: Any) -> None:
-    """Show the PvP button in the ESC menu, just above EXIT. Safe to call repeatedly."""
+def add_pvp_menu_item(menu_manager: Any, callback: Any, pvp_busy: Callable[[], bool] = lambda: False) -> None:
+    """
+    Show the PvP button in the ESC menu, just above EXIT, and disable SAVE
+    while a PvP request or battle is in progress. Safe to call repeatedly.
+    """
     if menu_manager.__dict__.get(_WRAPPED_FLAG):
         return
     from tuxemon.locale.locale import T
@@ -62,6 +67,11 @@ def add_pvp_menu_item(menu_manager: Any, callback: Any) -> None:
 
     def build_current_menu_items(player: Any) -> list[Any]:
         items = list(original_build(player))
+        if pvp_busy():
+            items = [
+                MenuItem(i.key, i.label, i.callback, enabled=False) if i.key == SAVE_MENU_KEY else i
+                for i in items
+            ]
         if any(item.key == PVP_MENU_KEY for item in items):
             return items
         pvp_item = MenuItem(PVP_MENU_KEY, T.translate(PVP_MENU_KEY).upper(), callback)
@@ -117,7 +127,13 @@ class PvpStartupRule(StartupRule):
             world = self.client.get_state_by_name("WorldState")
         except ValueError:
             return
-        add_pvp_menu_item(world.menu_manager, self._open_lobby)
+        add_pvp_menu_item(world.menu_manager, self._open_lobby, self._pvp_busy)
+
+    def _pvp_busy(self) -> bool:
+        from mods.team10.pvp.game_ui import get_controller
+
+        controller = get_controller(self.client)
+        return bool(controller and controller.busy)
 
     def _open_lobby(self) -> None:
         from mods.team10.pvp.game_ui import GameUI, get_controller
