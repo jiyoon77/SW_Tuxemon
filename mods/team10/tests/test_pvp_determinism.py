@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from mods.team10.pvp.battle_rng import BattleRandom, deal_hit_chances, host_first
 from mods.team10.pvp.session import PvpSession, side_monsters
 
 SEEDS = [1, 7, 42, 1234, 99991]
@@ -92,7 +93,7 @@ def snapshot(teams):
     )
 
 
-def run_battle(client, seed, party_data, script, noise_turns=(), sync_from=None, sync_log=None, guest_on_left=False) -> RunResult:
+def run_battle(client, seed, party_data, script, noise_turns=(), sync_from=None, sync_log=None, guest_on_left=False, battle_rng=False) -> RunResult:
     """
     noise_turns: turns on which this client makes one extra global random()
         call (like an animation or other system would) to show what breaks.
@@ -101,11 +102,8 @@ def run_battle(client, seed, party_data, script, noise_turns=(), sync_from=None,
     """
     from tuxemon.combat.combat_context import CombatType
     from tuxemon.combat.session import CombatSession
-    from tuxemon.db import EffectPhase
     from tuxemon.monster.monster import decode_monsters
     from tuxemon.session import local_session as session
-    from tuxemon.status.status import Status
-    from tuxemon.technique.technique import Technique
 
     host_data, guest_data = party_data
     host = FakeTrainer("Hana", decode_monsters(host_data))
@@ -126,8 +124,27 @@ def run_battle(client, seed, party_data, script, noise_turns=(), sync_from=None,
     pvp = PvpSession(battle_id="det", opponent_cuuid="x", role="guest")
     lookup = {"host": host.monsters, "guest": guest.monsters}
 
-    random.seed(seed)  # PVP_START seed
+    if battle_rng:
+        rng = BattleRandom(seed).install(cs)
+    else:
+        rng = None
+        random.seed(seed)  # PVP_START seed
     result = RunResult()
+    try:
+        return _turn_loop(cs, session, teams, host, guest, script, noise_turns, sync_from, sync_log, pvp, lookup, result, rng)
+    finally:
+        if rng is not None:
+            rng.uninstall()
+
+
+def _turn_loop(cs, session, teams, host, guest, script, noise_turns, sync_from, sync_log, pvp, lookup, result, rng):
+    from tuxemon.db import EffectPhase
+    from tuxemon.status.status import Status
+    from tuxemon.technique.technique import Technique
+
+    choice = rng.rng.choice if rng is not None else random.choice
+    # teams is always [host, guest]: decisions and hit rolls go host first.
+    teams = [("host", host), ("guest", guest)]
 
     def do_action(action):
         user, method, target = action.user, action.method, action.target
@@ -136,7 +153,7 @@ def run_battle(client, seed, party_data, script, noise_turns=(), sync_from=None,
                 return
             _, status_result = cs.apply_technique(session, method, user, target)
             if status_result and status_result.statuses:
-                user.status.apply_status(session, random.choice(status_result.statuses))
+                user.status.apply_status(session, choice(status_result.statuses))
         elif isinstance(method, Status):
             if target.status.has_status(method.slug):
                 cs.apply_status(session, method, target, EffectPhase.PERFORM_STATUS)
@@ -173,7 +190,10 @@ def run_battle(client, seed, party_data, script, noise_turns=(), sync_from=None,
 
         # DECISION (both are human players: host first, then guest)
         cs.check_decisions(session)
-        cs.initialize_hit_chances()
+        if rng is not None:
+            deal_hit_chances(cs, host_first(cs.field_monsters, host, guest))
+        else:
+            cs.initialize_hit_chances()
         if turn in noise_turns:
             random.random()
         for (_, me), (_, other), pick in ((teams[0], teams[1], host_pick), (teams[1], teams[0], guest_pick)):
@@ -269,3 +289,40 @@ def test_guest_screen_order_changes_rng_use(client, seed):
     host_run = run_battle(client, seed, party, script)
     flipped = run_battle(client, seed, party, script, guest_on_left=True)
     print(f"seed={seed} guest-on-left first difference: {first_diff(host_run, flipped)}")
+
+
+# --- battle RNG (mods/team10/pvp/battle_rng.py) -------------------------------
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_battle_rng_ignores_outside_random_calls(client, seed):
+    """With the battle RNG, stray global random() calls and the guest's screen order no longer matter."""
+    party = make_party_data(seed)
+    script = action_script(seed, MAX_TURNS)
+
+    host_run = run_battle(client, seed, party, script, battle_rng=True)
+    guest_run = run_battle(
+        client, seed, party, script, battle_rng=True,
+        noise_turns=set(range(1, MAX_TURNS + 1)), guest_on_left=True,
+    )
+    print(f"seed={seed} battle-rng turns={host_run.ended_on} diff={first_diff(host_run, guest_run)}")
+    assert host_run.ended_on >= MIN_TURNS
+    assert first_diff(host_run, guest_run) is None
+
+
+def test_battle_rng_restores_global_random(client):
+    import tuxemon.combat.session as combat_session_module
+    import tuxemon.formula as formula
+    from tuxemon.combat.session import CombatSession
+
+    cs = CombatSession()
+    queue_cls_enqueue = type(cs.action_queue).enqueue
+    with BattleRandom(5).install(cs) as br:
+        assert formula.random is br.rng
+        assert combat_session_module.random is br.rng
+        assert "tuxemon.monster.sprite" not in br.patched_module_names
+        assert "enqueue" in cs.action_queue.__dict__
+    assert formula.random is random
+    assert combat_session_module.random is random
+    assert "enqueue" not in cs.action_queue.__dict__
+    assert type(cs.action_queue).enqueue is queue_cls_enqueue
