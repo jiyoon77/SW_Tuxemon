@@ -19316,3 +19316,33 @@ msgstr "Decline"
 
 msgid "pvp_declined"
 msgstr "{name} declined the battle."
+
+msgid "pvp_start_failed"
+msgstr "The PvP battle could not start."
+
+msgid "pvp_no_capture"
+msgstr "You can't capture Tuxemon in a PvP battle."
+
+msgid "pvp_opponent_left"
+msgstr "{name} left the battle. You win!"
+
+msgid "pvp_timeout"
+msgstr "{name} took too long. The battle is over."
+
+msgid "pvp_you_won"
+msgstr "You won the PvP battle against {name}!"
+
+msgid "pvp_you_lost"
+msgstr "You lost the PvP battle against {name}."
+
+msgid "pvp_draw"
+msgstr "The PvP battle ended in a draw."
+
+msgid "pvp_bad_address"
+msgstr "Enter an IP address like 192.168.0.5 (or 192.168.0.5-40081)."
+
+msgid "pvp_joining"
+msgstr "Connecting to {address}..."
+
+msgid "pvp_time_up"
+msgstr "Time's up! {name} uses {tech}."

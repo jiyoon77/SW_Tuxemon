@@ -2,25 +2,11 @@
 # team10: the game itself finds the PvP states and the startup rule.
 from __future__ import annotations
 
-import pytest
-
-
-@pytest.fixture(scope="module")
-def client():
-    from tuxemon.headless_client import HeadlessClient
-    from tuxemon.prepare import headless_init
-    from tuxemon.session import local_session
-    from tuxemon.user_config import CONFIG
-
-    c = HeadlessClient(CONFIG.copy(), headless_init())
-    local_session.set_client(c)
-    return c
-
-
 def test_states_are_discovered(client):
     names = set(client.state_manager.state_repository._state_dict)
-    assert {"PvpLobbyState", "PvpRequestState"} <= names
-    # core states are still there and not replaced
+    assert {"PvpLobbyState", "PvpRequestState", "PvpCombatState"} <= names
+    # core states are still there (MultiplayerMenu is replaced by the
+    # team10 subclass of the same name; see test_pvp_exceptions)
     assert {"ChoiceState", "MultiplayerMenu", "CombatState"} <= names
 
 

@@ -29,16 +29,6 @@ PARTY = ["rockitten", "bigfin", "dandylion", "sclairus", "erythroskyte", "budaye
 LEVEL = 20
 
 
-@pytest.fixture(scope="module")
-def client():
-    from tuxemon.headless_client import HeadlessClient
-    from tuxemon.prepare import headless_init
-    from tuxemon.session import local_session
-    from tuxemon.user_config import CONFIG
-
-    c = HeadlessClient(CONFIG.copy(), headless_init())
-    local_session.set_client(c)
-    return c
 
 
 class _Party:
@@ -93,7 +83,7 @@ def snapshot(teams):
     )
 
 
-def run_battle(client, seed, party_data, script, noise_turns=(), sync_from=None, sync_log=None, guest_on_left=False, battle_rng=False) -> RunResult:
+def run_battle(client, seed, party_data, script, noise_turns=(), sync_from=None, sync_log=None, guest_on_left=False, battle_rng=False, combat_type=None) -> RunResult:
     """
     noise_turns: turns on which this client makes one extra global random()
         call (like an animation or other system would) to show what breaks.
@@ -112,7 +102,7 @@ def run_battle(client, seed, party_data, script, noise_turns=(), sync_from=None,
 
     cs = CombatSession()
     client.combat_session = cs
-    cs.set_combat_type(CombatType.TRAINER)
+    cs.set_combat_type(combat_type or CombatType.TRAINER)
     cs.set_battle_format(False)
     # CombatState puts the local player on the left; on the guest's screen
     # that means the order is [guest, host].
