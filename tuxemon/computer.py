@@ -166,7 +166,7 @@ class PCMenuBuilder:
                 provider.get_menu_items(self.client, char, self.tag_list)
             )
 
-        # --- Multiplayer ---
+        # --- Multiplayer --- (team10: was a placeholder dialog)
         menu.append(
             (
                 "menu_multiplayer",

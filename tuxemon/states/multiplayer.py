@@ -77,8 +77,7 @@ class MultiplayerMenu(PygameMenuState):
     def join_by_ip(self) -> None:
         """Pushes an input menu to get the IP/Port from the user."""
         self.client.push_state(
-            "InputMenu",
-            prompt=T.translate("multiplayer_join_prompt"),
+            "InputMenu", prompt=T.translate("multiplayer_join_prompt"),  # team10: added comma
             callback=self._join_address,  # team10: the typed address was dropped
         )
 
