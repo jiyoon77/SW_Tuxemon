@@ -83,6 +83,21 @@ def test_host_game_starts_server_and_connects_own_client(monkeypatch):
     assert server.listening is True
 
 
+# --- 4. A menu whose items are all disabled crashes when it opens (fix(menu)) ----------
+
+
+def test_menu_with_only_disabled_items_opens(client):
+    """MultiplayerSelect with no servers found shows one disabled item."""
+    client.network_manager.client.server_list = []
+    state = client.push_state("MultiplayerSelect")
+    try:
+        assert all(not item.enabled for item in state.menu_items)
+        state.resume()  # what the state manager calls before the first update
+        state.update_border()  # the other path (Menu.fit_border)
+    finally:
+        client.pop_state(state)
+
+
 # --- 3. MultiplayerMenu.join_by_ip() drops the typed address (fix(network)) ------------
 
 
