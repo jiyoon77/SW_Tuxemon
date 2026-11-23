@@ -185,10 +185,13 @@ class WorldMenuManager:
         """
         Appends persistent menu items, ensuring no duplicate labels are added.
         """
+        # team10: item_exists() also searched self.menu_items, so every
+        # team10: persistent item matched itself and was never shown.
+        current_labels = {item.label for item in current_menu}  # team10
         return [
             item
             for item in self.menu_items
-            if not self.item_exists(item.label, current_menu)
+            if item.label not in current_labels  # team10
         ]
 
     def build_current_menu_items(self, player: NPC) -> list[MenuItem]:

@@ -40,15 +40,6 @@ def _manager(client):
     return manager
 
 
-def test_original_add_item_never_shows(client):
-    """Documents the original bug that made rules.py wrap the menu instead."""
-    manager = _manager(client)
-    manager.add_item("pvp_menu", lambda: None)
-    assert [i.key for i in manager.menu_items] == ["pvp_menu"]
-    keys = [i.key for i in manager.build_current_menu_items(_fake_player())]
-    assert "pvp_menu" not in keys
-
-
 def test_pvp_item_shown_above_exit_once(client):
     from mods.team10.rules import add_pvp_menu_item
 
