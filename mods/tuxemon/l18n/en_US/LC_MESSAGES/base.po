@@ -19338,10 +19338,10 @@ msgstr "You lost the PvP battle against {name}."
 msgid "pvp_draw"
 msgstr "The PvP battle ended in a draw."
 
-msgid "pvp_bad_address"
+msgid "multiplayer_bad_address"
 msgstr "Enter an IP address like 192.168.0.5 (or 192.168.0.5-40081)."
 
-msgid "pvp_joining"
+msgid "multiplayer_joining"
 msgstr "Connecting to {address}..."
 
 msgid "pvp_time_up"

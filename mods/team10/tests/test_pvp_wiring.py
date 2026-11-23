@@ -5,9 +5,11 @@ from __future__ import annotations
 def test_states_are_discovered(client):
     names = set(client.state_manager.state_repository._state_dict)
     assert {"PvpLobbyState", "PvpRequestState", "PvpCombatState"} <= names
-    # core states are still there (MultiplayerMenu is replaced by the
-    # team10 subclass of the same name; see test_pvp_exceptions)
+    # core states are still there and not replaced
     assert {"ChoiceState", "MultiplayerMenu", "CombatState"} <= names
+    from tuxemon.states.multiplayer import MultiplayerMenu
+
+    assert client.state_manager.state_repository._state_dict["MultiplayerMenu"] is MultiplayerMenu
 
 
 def test_startup_rule_listed_and_importable(client):

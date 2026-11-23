@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 
 # --- 1. WorldMenuManager.add_item() items never show (fix(menu)) ---------------------
 
@@ -79,3 +81,47 @@ def test_host_game_starts_server_and_connects_own_client(monkeypatch):
     assert ("listen", 40081) in calls
     assert ("connect", "127.0.0.1", 40081) in calls
     assert server.listening is True
+
+
+# --- 3. MultiplayerMenu.join_by_ip() drops the typed address (fix(network)) ------------
+
+
+def test_join_by_ip_passes_a_callback(monkeypatch):
+    import tuxemon.states.multiplayer as mp
+
+    pushed = {}
+    menu, _, _ = _menu_with_fake_network(listening=False)
+    menu.client = SimpleNamespace(push_state=lambda name, **kw: pushed.update(name=name, **kw))
+    mp.MultiplayerMenu.join_by_ip(menu)
+    assert pushed["name"] == "InputMenu"
+    assert callable(pushed.get("callback"))
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("192.168.0.5", ("connect", "192.168.0.5", 40081)),
+        (" 127.0.0.1 ", ("connect", "127.0.0.1", 40081)),
+        ("10.0.0.2-5000", ("connect", "10.0.0.2", 5000)),
+        ("abc", None),
+        ("10.0.0.2-0", None),
+        ("10.0.0.2-99999", None),
+        ("10.0.0.2-x", None),
+    ],
+)
+def test_join_by_ip_connects_to_typed_address(monkeypatch, raw, expected):
+    import tuxemon.states.multiplayer as mp
+
+    dialogs = []
+    monkeypatch.setattr(mp, "open_dialog", lambda client, text: dialogs.append(text))
+    menu, _, calls = _menu_with_fake_network(listening=False)
+    captured = {}
+    menu.client = SimpleNamespace(
+        push_state=lambda name, **kw: captured.update(kw),
+        remove_state_by_name=lambda name: None,
+    )
+    mp.MultiplayerMenu.join_by_ip(menu)
+    captured["callback"](raw)
+    connects = [c for c in calls if c[0] == "connect"]
+    assert connects == ([expected] if expected else [])
+    assert len(dialogs) == 1  # "connecting..." or "bad address"

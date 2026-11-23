@@ -2,6 +2,7 @@
 # Copyright (c) 2014-2026 William Edwards <shadowapex@gmail.com>, Benjamin Bean <superman2k5@gmail.com>
 from __future__ import annotations
 
+import ipaddress  # team10
 from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -76,8 +77,27 @@ class MultiplayerMenu(PygameMenuState):
     def join_by_ip(self) -> None:
         """Pushes an input menu to get the IP/Port from the user."""
         self.client.push_state(
-            "InputMenu", prompt=T.translate("multiplayer_join_prompt")
+            "InputMenu",
+            prompt=T.translate("multiplayer_join_prompt"),
+            callback=self._join_address,  # team10: the typed address was dropped
         )
+
+    def _join_address(self, raw: str) -> None:  # team10
+        """team10: connect to 'IP' or 'IP-port' ('-': the input menu has no ':')."""
+        assert self.network.client  # team10
+        host, _, port_text = raw.strip().partition("-")  # team10
+        port = int(port_text) if port_text.isdigit() else self.network.server.server_port  # team10
+        try:  # team10
+            ipaddress.ip_address(host)  # team10
+            valid = (not port_text or port_text.isdigit()) and 0 < port < 65536  # team10
+        except ValueError:  # team10
+            valid = False  # team10
+        if not valid:  # team10
+            open_dialog(self.client, [T.translate("multiplayer_bad_address")])  # team10
+            return  # team10
+        self.network.client.connect_to_host(host, port)  # team10
+        self.client.remove_state_by_name("MultiplayerMenu")  # team10
+        open_dialog(self.client, [T.format("multiplayer_joining", {"address": f"{host}:{port}"})])  # team10
 
     def join(self) -> None:
         """

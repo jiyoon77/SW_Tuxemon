@@ -11,54 +11,6 @@ from mods.team10.tests.test_pvp_combat import make_state, start  # noqa: F401  (
 from mods.team10.tests.test_pvp_determinism import action_script, make_party_data, run_battle
 
 
-# --- join by IP (MultiplayerMenu override) -------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "raw,expected",
-    [
-        ("192.168.0.5", ("192.168.0.5", 40081)),
-        (" 127.0.0.1 ", ("127.0.0.1", 40081)),
-        ("10.0.0.2-5000", ("10.0.0.2", 5000)),
-        ("abc", None),
-        ("10.0.0.2-0", None),
-        ("10.0.0.2-99999", None),
-        ("10.0.0.2-x", None),
-    ],
-)
-def test_parse_address(raw, expected):
-    from mods.team10.states.pvp_multiplayer import parse_address
-
-    assert parse_address(raw) == expected
-
-
-def test_join_by_ip_connects(client):  # noqa: F811
-    import mods.team10.states.pvp_multiplayer as mp
-
-    calls, dialogs = [], []
-    menu = object.__new__(mp.MultiplayerMenu)
-    menu.network = SimpleNamespace(
-        client=SimpleNamespace(connect_to_host=lambda h, p: calls.append((h, p))),
-        server=SimpleNamespace(server_port=40081),
-    )
-    menu.client = SimpleNamespace(remove_state_by_name=lambda n: calls.append(("removed", n)))
-    orig = mp.open_dialog
-    mp.open_dialog = lambda c, t: dialogs.append(t)
-    try:
-        menu._join_address("192.168.0.7")
-        menu._join_address("not an ip")
-    finally:
-        mp.open_dialog = orig
-    assert calls == [("192.168.0.7", 40081), ("removed", "MultiplayerMenu")]
-    assert len(dialogs) == 2
-
-
-def test_multiplayer_menu_override_registered(client):  # noqa: F811
-    import mods.team10.states.pvp_multiplayer as mp
-
-    assert client.state_manager.state_repository._state_dict["MultiplayerMenu"] is mp.MultiplayerMenu
-
-
 # --- save disabled during PvP ----------------------------------------------------------
 
 
