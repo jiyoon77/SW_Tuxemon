@@ -55,6 +55,8 @@ class MultiplayerMenu(PygameMenuState):
             )
             return
 
+        server = self.network.server  # team10
+        server.server.start_listening(server.server_port)  # team10: was done in TuxemonServer.__init__
         self.network.server.listening = True
         self.network.client.connect_to_host(
             "127.0.0.1",

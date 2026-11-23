@@ -138,10 +138,8 @@ class PvpStartupRule(StartupRule):
     def _open_lobby(self) -> None:
         from mods.team10.pvp.game_ui import GameUI, get_controller
 
-        # The server starts listening when the game starts, so
-        # network_manager.is_connected() is always True; check for players.
         controller = get_controller(self.client)
-        if controller is None or controller.net is None:
+        if controller is None or controller.net is None or not self.client.network_manager.is_connected():
             GameUI(self.client).show_message("pvp_not_connected")
             return
         if not controller.players():

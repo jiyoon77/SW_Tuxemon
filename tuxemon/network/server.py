@@ -53,8 +53,8 @@ class TuxemonServer:
 
         self.server = WebsocketServerWrapper(self)
         self.server.max_clients = 32
-        self.server.start_listening(self.server_port)
-        self.listening = True
+        # team10: do not listen here; MultiplayerMenu.host_game() starts the
+        # team10: server, so is_host()/is_connected() mean something.
         self.client_registry = ClientRegistry(timeout=self.timeout)
         self.event_router = EventRouter(
             self.client_registry.registry, self.get_next_event_number
