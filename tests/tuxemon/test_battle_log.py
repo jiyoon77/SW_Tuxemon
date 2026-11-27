@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0
 # Copyright (c) 2014-2026 William Edwards <shadowapex@gmail.com>, Benjamin Bean <superman2k5@gmail.com>
+import json
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from unittest.mock import MagicMock
@@ -887,6 +889,187 @@ def test_previous_turn_log_reads_flow_damage_by_target_id(battle):
         )
         assert damage.technique_slug == "flow"
         assert damage.hp_change == after - before < 0
+
+
+def test_battle_snapshot_serializes_same_named_targets_without_changing_battle(
+    battle,
+):
+    _, combat, user, target = battle
+    combat.left_player.is_player = True
+    combat.set_battle_format(True)
+    other = Monster.spawn_base("rockitten", 10)
+    other.types.set_types(["fire"])
+    reserve = Monster.spawn_base("rockitten", 10)
+    combat.right_player.monsters.extend([other, reserve])
+    combat.field_monsters.add_monster(combat.right_player, other)
+    flow = Technique.create("flow")
+    flow.target["enemy_monster"] = False
+    flow.target["enemy_team"] = True
+    mending = Technique.create("mending")
+    user.moves.replace_all_moves([flow, mending])
+
+    hp_before = {
+        str(mon.instance_id): mon.current_hp for mon in (target, other)
+    }
+    assert use_queued_technique(battle, flow).success
+    combat.next_turn()
+    expected_snapshot = combat.get_battle_snapshot(user)
+
+    reserved_move = Technique.create("one_two")
+    combat.enqueue_action(target, reserved_move, user)
+    combat.action_queue.schedule_action_in_turns(
+        combat.action_queue.queue[0], 1
+    )
+    monsters = (user, target, other, reserve)
+    hp_at_query = [mon.current_hp for mon in monsters]
+    turn = combat.turn
+    queue = [replace(action) for action in combat.action_queue.queue]
+    pending = [
+        (turn, replace(action)) for turn, action in combat.action_queue.pending
+    ]
+    log = combat.get_battle_log()
+
+    snapshot = combat.get_battle_snapshot(user)
+    payload = json.loads(json.dumps(snapshot, allow_nan=False))
+
+    assert payload == snapshot == expected_snapshot
+    assert payload["turn"] == turn == 2
+    assert payload["actor_id"] == str(user.instance_id)
+    assert payload["targets"] == [
+        {
+            "id": str(mon.instance_id),
+            "name": mon.name,
+            "side": side,
+            "position": position,
+        }
+        for mon, side, position in (
+            (user, "ally", 0),
+            (target, "opponent", 0),
+            (other, "opponent", 1),
+        )
+    ]
+    assert target.name == other.name
+    techniques = payload["techniques"]
+    assert [technique["slug"] for technique in techniques] == [
+        "flow",
+        "mending",
+    ]
+    for technique, serialized in zip((flow, mending), techniques):
+        assert serialized["name"] == technique.name
+        assert serialized["matchups"] == {
+            str(mon.instance_id): combat.get_type_matchup(
+                technique, mon
+            )._asdict()
+            for mon in (user, target, other)
+        }
+    damage = {
+        event["target_id"]: event["hp_change"]
+        for event in payload["battle_log"]
+        if event["event_type"] == "damage"
+        and event["turn"] == turn - 1
+        and event["actor_id"] == payload["actor_id"]
+        and event["technique_slug"] == flow.slug
+    }
+    assert damage == {
+        str(mon.instance_id): mon.current_hp - hp_before[str(mon.instance_id)]
+        for mon in (target, other)
+    }
+
+    snapshot["battle_log"][0]["hp_change"] = 0
+    snapshot["techniques"][0]["matchups"].clear()
+    snapshot["targets"].clear()
+    assert combat.get_battle_snapshot(user) == payload
+    assert [mon.current_hp for mon in monsters] == hp_at_query
+    assert combat.turn == turn
+    assert combat.action_queue.queue == queue
+    assert combat.action_queue.pending == pending
+    assert combat.get_battle_log() == log
+
+
+def test_battle_snapshot_keeps_public_history_after_faint_and_swap(battle):
+    session, combat, user, target = battle
+    combat.left_player.is_player = True
+    opponent = combat.right_player
+    reserves = [Monster.spawn_base("rockitten", 10) for _ in range(2)]
+    hidden, incoming = reserves
+    opponent.monsters.extend(reserves)
+    hidden.current_hp = target.current_hp = 1
+    incoming.current_hp = 100
+    ram = Technique.create("ram")
+    ram.target["enemy_monster"] = False
+    ram.target["enemy_trainer"] = True
+    assert use_queued_technique(battle, ram).success
+    assert hidden.is_fainted and target.is_fainted
+    combat.record_faint(target)
+    assert incoming.current_hp < 100
+    assert {entry.target_id for entry in combat.get_battle_log()} == {
+        target.instance_id,
+        hidden.instance_id,
+        incoming.instance_id,
+    }
+    combat.field_monsters.remove_monster(opponent, target)
+    combat.next_turn()
+
+    snapshot = combat.get_battle_snapshot(user)
+    assert [entry["event_type"] for entry in snapshot["battle_log"]] == [
+        "damage",
+        "technique_result",
+        "faint",
+    ]
+    assert {entry["target_id"] for entry in snapshot["battle_log"]} == {
+        str(target.instance_id)
+    }
+
+    combat.add_monster_into_play(session, opponent, incoming)
+    replacement = Monster.spawn_base("rockitten", 10)
+    opponent.monsters.append(replacement)
+    combat.field_monsters.remove_monster(opponent, incoming)
+    combat.add_monster_into_play(session, opponent, replacement, incoming)
+
+    updated = combat.get_battle_snapshot(user)
+    assert [row["id"] for row in updated["targets"]] == [
+        str(user.instance_id),
+        str(replacement.instance_id),
+    ]
+    assert updated["battle_log"][:3] == snapshot["battle_log"]
+    reveal, swap = updated["battle_log"][3:]
+    assert reveal["event_type"] == "replacement"
+    assert reveal["target_id"] == swap["actor_id"] == str(incoming.instance_id)
+    assert swap["event_type"] == "swap"
+    assert swap["target_id"] == str(replacement.instance_id)
+
+    players = list(combat.players)
+    combat.reset()
+    combat.set_players(players)
+    combat.add_monster_into_play(session, combat.left_player, user)
+    combat.add_monster_into_play(session, opponent, replacement)
+    assert combat.get_battle_snapshot(user)["battle_log"] == []
+    combat.next_turn()
+    combat.set_tech_hit(user, 0)
+    assert use_queued_technique(
+        (session, combat, user, replacement), Technique.create("ram")
+    ).success
+    assert [
+        entry["sequence"]
+        for entry in combat.get_battle_snapshot(user)["battle_log"]
+    ] == [1, 2]
+
+
+def test_battle_snapshot_rejects_ineligible_actors(battle):
+    _, combat, user, target = battle
+    combat.left_player.is_player = True
+    reserve = Monster.spawn_base("rockitten", 10)
+    combat.left_player.monsters.append(reserve)
+    for actor in (target, reserve):
+        with pytest.raises(ValueError, match="active single-player ally"):
+            combat.get_battle_snapshot(actor)
+    user.current_hp = 0
+    with pytest.raises(ValueError, match="active single-player ally"):
+        combat.get_battle_snapshot(user)
+    user.current_hp = 1
+    combat.is_pvp = True
+    with pytest.raises(ValueError, match="active single-player ally"):
+        combat.get_battle_snapshot(user)
 
 
 def test_zero_hp_change_has_no_damage_event(battle, monkeypatch):
