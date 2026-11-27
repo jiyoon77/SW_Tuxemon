@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0
 # Copyright (c) 2014-2026 William Edwards <shadowapex@gmail.com>, Benjamin Bean <superman2k5@gmail.com>
+import asyncio
 import json
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
+from sys import executable
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 
 from tuxemon import formula
+from tuxemon.combat.battle_snapshot import SNAPSHOT_META_KEY
 from tuxemon.combat.session import CombatSession
 from tuxemon.core.asset import init_assets
 from tuxemon.core.core_effect import TechEffectResult
@@ -1011,6 +1014,9 @@ def test_battle_snapshot_keeps_public_history_after_faint_and_swap(battle):
     combat.next_turn()
 
     snapshot = combat.get_battle_snapshot(user)
+    raw_log = combat.get_battle_log()
+    assert len(raw_log) > len(snapshot["battle_log"])
+    assert [event["sequence"] for event in snapshot["battle_log"]] == [1, 2, 3]
     assert [entry["event_type"] for entry in snapshot["battle_log"]] == [
         "damage",
         "technique_result",
@@ -1032,6 +1038,14 @@ def test_battle_snapshot_keeps_public_history_after_faint_and_swap(battle):
         str(replacement.instance_id),
     ]
     assert updated["battle_log"][:3] == snapshot["battle_log"]
+    assert [event["sequence"] for event in updated["battle_log"]] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+    ]
+    assert combat.get_battle_log()[: len(raw_log)] == raw_log
     reveal, swap = updated["battle_log"][3:]
     assert reveal["event_type"] == "replacement"
     assert reveal["target_id"] == swap["actor_id"] == str(incoming.instance_id)
@@ -1070,6 +1084,219 @@ def test_battle_snapshot_rejects_ineligible_actors(battle):
     combat.is_pvp = True
     with pytest.raises(ValueError, match="active single-player ally"):
         combat.get_battle_snapshot(user)
+
+
+def test_battle_assistant_stdio(battle):
+    pytest.importorskip("mcp")
+    from mcp import Client
+    from mcp.client.stdio import StdioServerParameters
+
+    session, combat, user, target = battle
+    combat.left_player.is_player = True
+    combat.set_battle_format(True)
+    other = Monster.spawn_base("rockitten", 10)
+    other.types.set_types(["fire"])
+    hidden = Monster.spawn_base("rockitten", 10)
+    combat.right_player.monsters.extend([other, hidden])
+    combat.field_monsters.add_monster(combat.right_player, other)
+    flow = Technique.create("flow")
+    flow.target["enemy_monster"] = False
+    flow.target["enemy_trainer"] = True
+    mending = Technique.create("mending")
+    proportional = Technique.create("tooth_for_tooth")
+    gold_digger = Technique.create("gold_digger")
+    user.moves.replace_all_moves([flow, mending, proportional, gold_digger])
+    assert target.name == other.name
+    targets = (target, other)
+    for monster in (*targets, hidden):
+        monster.current_hp = 100
+
+    assert use_queued_technique(battle, flow).success
+    assert hidden.current_hp < 100
+    hp_changes = [monster.current_hp - 100 for monster in targets]
+    combat.next_turn()
+    previous_turn = combat.turn - 1
+    raw_log = combat.get_battle_log()
+    hidden_id = str(hidden.instance_id)
+
+    async def check_tools():
+        server = StdioServerParameters(
+            command=executable,
+            args=["-m", "tuxemon.combat.assistant_server"],
+        )
+        async with Client(server, read_timeout_seconds=10) as client:
+            tools = {
+                tool.name: tool for tool in (await client.list_tools()).tools
+            }
+            assert set(tools) == {"get_battle_log", "get_type_matchup"}
+            assert all(
+                tool.annotations.read_only_hint for tool in tools.values()
+            )
+            assert set(tools["get_battle_log"].input_schema["properties"]) == {
+                "start_turn",
+                "end_turn",
+                "actor_id",
+                "target_id",
+            }
+
+            async def call(tool, arguments=None):
+                return await client.call_tool(
+                    tool,
+                    arguments,
+                    meta={SNAPSHOT_META_KEY: combat.get_battle_snapshot(user)},
+                )
+
+            async def check_matchup(move, monster, *, environment_applies):
+                matchup = await call(
+                    "get_type_matchup",
+                    {
+                        "technique_slug": move.slug,
+                        "target_id": str(monster.instance_id),
+                    },
+                )
+                assert not matchup.is_error
+                assert matchup.structured_content == {
+                    "type_matchup": combat.get_type_matchup(
+                        move, monster
+                    )._asdict(),
+                    "environment": {
+                        "applies": environment_applies,
+                        "multiplier": None,
+                        "reason": (
+                            "battle_start_environment_unavailable"
+                            if environment_applies
+                            else "technique_does_not_use_environment"
+                        ),
+                    },
+                }
+                return matchup.structured_content["type_matchup"]
+
+            full = await call("get_battle_log")
+            assert not full.is_error
+            assert full.structured_content["turn"] == combat.turn
+            events = full.structured_content["events"]
+            assert [event["sequence"] for event in events] == [1, 2, 3]
+            assert hidden_id not in json.dumps(events)
+            for monster, hp_change in zip(targets, hp_changes):
+                target_id = str(monster.instance_id)
+                filtered = await call(
+                    "get_battle_log",
+                    {
+                        "start_turn": previous_turn,
+                        "end_turn": previous_turn,
+                        "actor_id": str(user.instance_id),
+                        "target_id": target_id,
+                    },
+                )
+                assert not filtered.is_error
+                selected = filtered.structured_content["events"]
+                assert selected == [
+                    event
+                    for event in events
+                    if event["target_id"] == target_id
+                ]
+                (damage,) = (
+                    event
+                    for event in selected
+                    if event["event_type"] == "damage"
+                )
+                assert damage["technique_slug"] == flow.slug
+                assert damage["hp_change"] == hp_change < 0
+
+            initial_matchup = await check_matchup(
+                flow, target, environment_applies=True
+            )
+            assert initial_matchup["multiplier"] == 1.0
+            target.types.set_types(["fire"])
+            updated_matchup = await check_matchup(
+                flow, target, environment_applies=True
+            )
+            assert updated_matchup["multiplier"] == 2.0
+            await check_matchup(flow, other, environment_applies=True)
+
+            for monster in targets:
+                for move in (mending, proportional):
+                    matchup = await check_matchup(
+                        move, monster, environment_applies=False
+                    )
+                    assert matchup == {
+                        "multiplier": None,
+                        "reason": "no_elemental_damage",
+                    }
+
+            gold_matchup = await check_matchup(
+                gold_digger, target, environment_applies=False
+            )
+            assert isinstance(gold_matchup["multiplier"], (int, float))
+
+            assert (await client.call_tool("get_battle_log")).is_error
+            assert (
+                await call("get_battle_log", {"target_id": hidden_id})
+            ).is_error
+            assert (
+                await call("get_battle_log", {"start_turn": 2, "end_turn": 1})
+            ).is_error
+            assert (
+                await call(
+                    "get_type_matchup",
+                    {"technique_slug": flow.slug, "target_id": hidden_id},
+                )
+            ).is_error
+            assert (
+                await call(
+                    "get_type_matchup",
+                    {
+                        "technique_slug": "ram",
+                        "target_id": str(target.instance_id),
+                    },
+                )
+            ).is_error
+            assert combat.get_battle_log() == raw_log
+
+            combat.field_monsters.remove_monster(combat.right_player, target)
+            assert use_queued_technique(
+                (session, combat, user, other), flow
+            ).success
+            combat.next_turn()
+            refreshed = await call("get_battle_log")
+            assert refreshed.structured_content["turn"] == 3
+            assert (
+                refreshed.structured_content["events"][: len(events)] == events
+            )
+            assert refreshed.structured_content["events"][-1]["turn"] == 2
+            former_target_id = str(target.instance_id)
+            former_target = await call(
+                "get_battle_log", {"target_id": former_target_id}
+            )
+            assert not former_target.is_error
+            assert former_target.structured_content["events"] == [
+                event
+                for event in events
+                if event["target_id"] == former_target_id
+            ]
+            assert (
+                await call(
+                    "get_type_matchup",
+                    {
+                        "technique_slug": flow.slug,
+                        "target_id": former_target_id,
+                    },
+                )
+            ).is_error
+            old_turn = await call(
+                "get_battle_log", {"end_turn": previous_turn}
+            )
+            assert old_turn.structured_content["events"] == events
+
+            players = list(combat.players)
+            combat.reset()
+            combat.set_players(players)
+            combat.field_monsters.add_monster(combat.left_player, user)
+            combat.field_monsters.add_monster(combat.right_player, other)
+            reset = await call("get_battle_log")
+            assert reset.structured_content == {"turn": 0, "events": []}
+
+    asyncio.run(asyncio.wait_for(check_tools(), timeout=30))
 
 
 def test_zero_hp_change_has_no_damage_event(battle, monkeypatch):

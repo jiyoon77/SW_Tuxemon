@@ -18,7 +18,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .[test]
+          pip install -e .[test,mcp]
 
       - name: Run import torture test
         run: python scripts/test_imports.py

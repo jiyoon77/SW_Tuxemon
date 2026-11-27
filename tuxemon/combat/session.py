@@ -7,7 +7,7 @@ import random
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from uuid import UUID
 
 from tuxemon import formula
@@ -16,6 +16,11 @@ from tuxemon.combat.battle_log import (
     BattleEventType,
     BattleLogEntry,
     StatusEventType,
+)
+from tuxemon.combat.battle_snapshot import (
+    BattleEventSnapshot,
+    BattleSnapshot,
+    BattleTargetSnapshot,
 )
 from tuxemon.combat.combat_context import CombatType
 from tuxemon.combat.damage_tracker import DamageTracker
@@ -49,11 +54,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# Effects that use the weather and season multiplier during damage calculation.
+_ENVIRONMENT_DAMAGE_EFFECTS = ("damage", "splash", "multiattack")
+
 # Technique effects that call simple_damage_calculate with the selected target.
 _ELEMENTAL_DAMAGE_EFFECTS = (
-    "damage",
-    "splash",
-    "multiattack",
+    *_ENVIRONMENT_DAMAGE_EFFECTS,
     "step_damage",
     "money",
 )
@@ -62,27 +68,6 @@ _ELEMENTAL_DAMAGE_EFFECTS = (
 class TypeMatchup(NamedTuple):
     multiplier: float | None
     reason: Literal["no_elemental_damage"] | None = None
-
-
-class BattleTargetSnapshot(TypedDict):
-    id: str
-    name: str
-    side: Literal["ally", "opponent"]
-    position: int
-
-
-class BattleTechniqueSnapshot(TypedDict):
-    slug: str
-    name: str
-    matchups: dict[str, dict[str, float | str | None]]
-
-
-class BattleSnapshot(TypedDict):
-    turn: int
-    actor_id: str
-    techniques: list[BattleTechniqueSnapshot]
-    targets: list[BattleTargetSnapshot]
-    battle_log: list[dict[str, int | str | None]]
 
 
 class CombatSession:
@@ -770,7 +755,8 @@ class CombatSession:
         Call from the action menu with its current monster. Positions are
         zero-based indices within each side's field roster. The actor ID
         identifies its row in targets, and matchups are keyed by target ID.
-        Each call returns fresh JSON-compatible containers.
+        Each call returns fresh JSON-compatible containers. Public sequence
+        numbers are assigned across the whole visible log before any query.
         """
         if (
             self.is_pvp
@@ -803,15 +789,16 @@ class CombatSession:
                     }
                 )
 
-        battle_log = []
+        battle_log: list[BattleEventSnapshot] = []
         for entry in self.get_battle_log():
             if entry.sequence in self._private_battle_events:
                 continue
             event = asdict(entry)
+            event["sequence"] = len(battle_log) + 1
             for key in ("actor_id", "target_id"):
                 if event[key] is not None:
                     event[key] = str(event[key])
-            battle_log.append(event)
+            battle_log.append(cast(BattleEventSnapshot, event))
 
         return {
             "turn": self.turn,
@@ -820,6 +807,10 @@ class CombatSession:
                 {
                     "slug": technique.slug,
                     "name": technique.name,
+                    "environment_applies": any(
+                        technique.has_effect(effect)
+                        for effect in _ENVIRONMENT_DAMAGE_EFFECTS
+                    ),
                     "matchups": {
                         target_id: self.get_type_matchup(
                             technique, target
