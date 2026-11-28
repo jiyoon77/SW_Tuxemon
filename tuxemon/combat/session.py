@@ -21,9 +21,11 @@ from tuxemon.combat.battle_snapshot import (
     BattleEventSnapshot,
     BattleSnapshot,
     BattleTargetSnapshot,
+    MultiplierUse,
 )
 from tuxemon.combat.combat_context import CombatType
 from tuxemon.combat.damage_tracker import DamageTracker
+from tuxemon.combat.environment_bonus import get_environment_multiplier
 from tuxemon.combat.field_monsters import FieldMonsters
 from tuxemon.combat.reward_system import (
     HordeRewardCalculator,
@@ -38,6 +40,7 @@ from tuxemon.event import get_event_bus
 from tuxemon.item.item import Item
 from tuxemon.locale.locale import T
 from tuxemon.monster.monster import Monster
+from tuxemon.session import Session, local_session
 from tuxemon.status.status import Status
 from tuxemon.technique.technique import Technique
 from tuxemon.ui.combat_swap import SwapTracker
@@ -49,7 +52,6 @@ if TYPE_CHECKING:
         TechEffectResult,
     )
     from tuxemon.entity.npc import NPC
-    from tuxemon.session import Session
 
 logger = logging.getLogger(__name__)
 
@@ -57,12 +59,20 @@ logger = logging.getLogger(__name__)
 # Effects that use the weather and season multiplier during damage calculation.
 _ENVIRONMENT_DAMAGE_EFFECTS = ("damage", "splash", "multiattack")
 
-# Technique effects that call simple_damage_calculate with the selected target.
-_ELEMENTAL_DAMAGE_EFFECTS = (
-    *_ENVIRONMENT_DAMAGE_EFFECTS,
-    "step_damage",
-    "money",
-)
+
+def _multiplier_uses(technique: Technique) -> list[MultiplierUse]:
+    """Identify the effects that use the elemental damage formula."""
+    if technique.range not in range_map:
+        return []
+    uses: list[MultiplierUse] = []
+    if any(
+        technique.has_effect(effect)
+        for effect in (*_ENVIRONMENT_DAMAGE_EFFECTS, "step_damage")
+    ):
+        uses.append("damage_to_effect_targets")
+    if technique.has_effect("money"):
+        uses.extend(("money_on_hit", "user_damage_on_miss"))
+    return uses
 
 
 class TypeMatchup(NamedTuple):
@@ -78,6 +88,8 @@ class CombatSession:
         self._prize: int = 0
         self._is_double: bool = False
         self._players: list[NPC] = []
+        self._battle_start_environment: dict[UUID, float] = {}
+        self._session = local_session
         self._combat_type: CombatType | None = None
         self._random_tech_hit: dict[Monster, float] = {}
         self._combat_variables: dict[str, Any] = {}
@@ -112,10 +124,23 @@ class CombatSession:
     def count_players(self) -> int:
         return len(self._players)
 
-    def set_players(self, players: list[NPC]) -> None:
+    def set_players(
+        self, players: list[NPC], *, session: Session | None = None
+    ) -> None:
+        """Register the teams and capture each ally's bonus at battle start."""
         if len(players) != 2:
             raise ValueError("CombatSession requires exactly two players.")
         self._players = players
+        self._session = session if session is not None else local_session
+        self._battle_start_environment.clear()
+        if session is not None and not self.is_pvp:
+            self._battle_start_environment = {
+                monster.instance_id: get_environment_multiplier(
+                    session, monster
+                )
+                for player in self.human_players
+                for monster in player.monsters
+            }
 
     def remove_player(self, player: NPC) -> None:
         if player not in self._players:
@@ -126,6 +151,8 @@ class CombatSession:
     def reset_players(self) -> None:
         logger.debug("Reset players")
         self._players.clear()
+        self._battle_start_environment.clear()
+        self._session = local_session
 
     # Player operations
     @property
@@ -199,6 +226,21 @@ class CombatSession:
         if monster in self.monsters_in_play_right:
             return self.monsters_in_play_right
         return self.monsters_in_play_left
+
+    def get_technique_target_choices(
+        self, technique: Technique, user: Monster
+    ) -> Sequence[Monster]:
+        """Return the reference targets offered by the action menu."""
+        opponents = self.get_opponent_monsters(user)
+        if len(opponents) <= 1 or not technique.targets_enemy():
+            return [user] if technique.target["own_monster"] else opponents[:1]
+        if technique.behaviors.bypasses_selection:
+            if technique.target["enemy_monster"]:
+                return opponents[:1]
+            return [user]
+        if technique.target["own_monster"]:
+            return self.active_monsters
+        return opponents
 
     def get_party(self, monster: Monster) -> Sequence[Monster]:
         """Returns all non-fainted monsters in the party that owns this monster."""
@@ -740,10 +782,7 @@ class CombatSession:
         technique. Effects such as healing and proportional damage do not use
         that formula and return a reason in place of a multiplier.
         """
-        if technique.range not in range_map or not any(
-            technique.has_effect(effect)
-            for effect in _ELEMENTAL_DAMAGE_EFFECTS
-        ):
+        if not _multiplier_uses(technique):
             return TypeMatchup(None, "no_elemental_damage")
 
         target_types = target.types.current
@@ -779,7 +818,6 @@ class CombatSession:
             )
 
         targets: list[BattleTargetSnapshot] = []
-        active_targets: dict[str, Monster] = {}
         for player in self.players:
             for position, monster in enumerate(
                 self.field_monsters.get_monsters(player)
@@ -787,7 +825,6 @@ class CombatSession:
                 if monster.is_fainted:
                     continue
                 target_id = str(monster.instance_id)
-                active_targets[target_id] = monster
                 targets.append(
                     {
                         "id": target_id,
@@ -808,25 +845,42 @@ class CombatSession:
                     event[key] = str(event[key])
             battle_log.append(cast(BattleEventSnapshot, event))
 
+        selectable_moves = (
+            actor.moves.get_usable_moves(
+                self._session, self.get_opponent_monsters(actor)
+            )
+            or actor.moves.get_fallback_moves()
+        )
         return {
             "turn": self.turn,
             "actor_id": str(actor.instance_id),
+            "battle_start_environment_multiplier": self._battle_start_environment.get(
+                actor.instance_id
+            ),
             "techniques": [
                 {
                     "slug": technique.slug,
                     "name": technique.name,
+                    "multiplier_uses": _multiplier_uses(technique),
                     "environment_applies": any(
                         technique.has_effect(effect)
                         for effect in _ENVIRONMENT_DAMAGE_EFFECTS
                     ),
                     "matchups": {
-                        target_id: self.get_type_matchup(
-                            technique, target
+                        str(target.instance_id): self.get_type_matchup(
+                            technique, target, user=actor
                         )._asdict()
-                        for target_id, target in active_targets.items()
+                        for target in self.get_technique_target_choices(
+                            technique, actor
+                        )
+                        if not target.is_fainted
+                        and technique.get_target_error(
+                            self._session, actor, target
+                        )
+                        is None
                     },
                 }
-                for technique in actor.moves.get_moves()
+                for technique in selectable_moves
             ],
             "targets": targets,
             "battle_log": battle_log,

@@ -176,7 +176,7 @@ class CombatState(CombatAnimations):
         self.machine = CombatMachine(self.combat_session)
         self.combat_session.set_combat_type(context.combat_type)
         self.combat_session.set_battle_format(context.is_double_battle)
-        self.combat_session.set_players(context.teams)
+        self.combat_session.set_players(context.teams, session=self.session)
         self._lock_update = self.client.config.combat_click_to_continue
         self.create_combat_dialog()
         if not self.combat_session.is_pvp:

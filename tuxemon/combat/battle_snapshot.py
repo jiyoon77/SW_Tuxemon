@@ -40,16 +40,42 @@ class BattleTargetSnapshot(TypedDict):
     position: int
 
 
+MultiplierUse = Literal[
+    "damage_to_effect_targets", "money_on_hit", "user_damage_on_miss"
+]
+
+
+class ElementMatchup(TypedDict):
+    multiplier: float | None
+    reason: str | None
+
+
+class MatchupResult(ElementMatchup):
+    uses: list[MultiplierUse]
+
+
+class EnvironmentResult(ElementMatchup):
+    applies: bool
+
+
+class TechniqueMatchupResult(TypedDict):
+    reference_target_id: str
+    type_matchup: MatchupResult
+    environment: EnvironmentResult
+
+
 class BattleTechniqueSnapshot(TypedDict):
     slug: str
     name: str
-    matchups: dict[str, dict[str, float | str | None]]
+    matchups: dict[str, ElementMatchup]
+    multiplier_uses: list[MultiplierUse]
     environment_applies: bool
 
 
 class BattleSnapshot(TypedDict):
     turn: int
     actor_id: str
+    battle_start_environment_multiplier: float | None
     techniques: list[BattleTechniqueSnapshot]
     targets: list[BattleTargetSnapshot]
     battle_log: list[BattleEventSnapshot]

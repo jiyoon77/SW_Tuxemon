@@ -10,6 +10,7 @@ from uuid import UUID
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field, TypeAdapter, ValidationError
 
@@ -17,6 +18,7 @@ from tuxemon.combat.battle_snapshot import (
     SNAPSHOT_META_KEY,
     BattleEventSnapshot,
     BattleSnapshot,
+    TechniqueMatchupResult,
 )
 
 _snapshot_adapter = TypeAdapter(BattleSnapshot)
@@ -92,11 +94,13 @@ def get_battle_log(
 @_server.tool(annotations=ToolAnnotations(read_only_hint=True))
 def get_type_matchup(
     ctx: Context, technique_slug: str, target_id: UUID
-) -> dict[str, dict[str, float | bool | str | None]]:
+) -> TechniqueMatchupResult:
     """Return the selected technique's type matchup and environment effect.
 
-    Select a move known by the acting ally and a target currently in play.
-    Environment applicability describes the technique's damage calculation.
+    Select an available move and its action-menu reference target. Splash
+    calculates damage once against reference_target_id for all recipients.
+    Type matchup uses identify what the multiplier scales. The environment
+    value is the acting ally's weather and season multiplier at battle start.
     """
     snapshot = _get_snapshot(ctx)
     target = str(target_id)
@@ -104,17 +108,33 @@ def get_type_matchup(
         raise ValueError("Unknown active target ID.")
     for technique in snapshot["techniques"]:
         if technique["slug"] == technique_slug:
+            matchups = technique["matchups"]
+            if target not in matchups:
+                message = "Invalid target for the selected technique."
+                if len(matchups) == 1:
+                    message += f" Use {next(iter(matchups))} as target_id."
+                raise ToolError(message)
             applies = technique["environment_applies"]
+            multiplier = (
+                snapshot["battle_start_environment_multiplier"]
+                if applies
+                else None
+            )
+            reason = None
+            if not applies:
+                reason = "technique_does_not_use_environment"
+            elif multiplier is None:
+                reason = "battle_start_environment_unavailable"
             return {
-                "type_matchup": technique["matchups"][target],
+                "reference_target_id": target,
+                "type_matchup": {
+                    **matchups[target],
+                    "uses": technique["multiplier_uses"],
+                },
                 "environment": {
                     "applies": applies,
-                    "multiplier": None,
-                    "reason": (
-                        "battle_start_environment_unavailable"
-                        if applies
-                        else "technique_does_not_use_environment"
-                    ),
+                    "multiplier": multiplier,
+                    "reason": reason,
                 },
             }
     raise ValueError("Unknown technique for the acting ally.")
