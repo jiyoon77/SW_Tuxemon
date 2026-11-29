@@ -163,6 +163,7 @@ class GeminiBattleQuestionModel:
         if not calls:
             raise _response_error()
         call = calls[0]["functionCall"]
+        # MODEL_ID를 바꿀 때는 새 모델에서도 thoughtSignature가 필수인지 확인한다.
         signature = calls[0].get("thoughtSignature")
         if (
             not isinstance(call, dict)
