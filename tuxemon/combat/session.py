@@ -6,8 +6,8 @@ import logging
 import random
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from dataclasses import asdict, replace
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from uuid import UUID
 
 from tuxemon import formula
@@ -17,8 +17,15 @@ from tuxemon.combat.battle_log import (
     BattleLogEntry,
     StatusEventType,
 )
+from tuxemon.combat.battle_snapshot import (
+    BattleEventSnapshot,
+    BattleSnapshot,
+    BattleTargetSnapshot,
+    MultiplierUse,
+)
 from tuxemon.combat.combat_context import CombatType
 from tuxemon.combat.damage_tracker import DamageTracker
+from tuxemon.combat.environment_bonus import get_environment_multiplier
 from tuxemon.combat.field_monsters import FieldMonsters
 from tuxemon.combat.reward_system import (
     HordeRewardCalculator,
@@ -32,6 +39,8 @@ from tuxemon.db import EffectPhase, ItemCategory, TargetType
 from tuxemon.event import get_event_bus
 from tuxemon.item.item import Item
 from tuxemon.locale.locale import T
+from tuxemon.monster.monster import Monster
+from tuxemon.session import Session, local_session
 from tuxemon.status.status import Status
 from tuxemon.technique.technique import Technique
 from tuxemon.ui.combat_swap import SwapTracker
@@ -43,20 +52,27 @@ if TYPE_CHECKING:
         TechEffectResult,
     )
     from tuxemon.entity.npc import NPC
-    from tuxemon.monster.monster import Monster
-    from tuxemon.session import Session
 
 logger = logging.getLogger(__name__)
 
 
-# Technique effects that call simple_damage_calculate with the selected target.
-_ELEMENTAL_DAMAGE_EFFECTS = (
-    "damage",
-    "splash",
-    "multiattack",
-    "step_damage",
-    "money",
-)
+# Effects that use the weather and season multiplier during damage calculation.
+_ENVIRONMENT_DAMAGE_EFFECTS = ("damage", "splash", "multiattack")
+
+
+def _multiplier_uses(technique: Technique) -> list[MultiplierUse]:
+    """Identify the effects that use the elemental damage formula."""
+    if technique.range not in range_map:
+        return []
+    uses: list[MultiplierUse] = []
+    if any(
+        technique.has_effect(effect)
+        for effect in (*_ENVIRONMENT_DAMAGE_EFFECTS, "step_damage")
+    ):
+        uses.append("damage_to_effect_targets")
+    if technique.has_effect("money"):
+        uses.extend(("money_on_hit", "user_damage_on_miss"))
+    return uses
 
 
 class TypeMatchup(NamedTuple):
@@ -72,6 +88,7 @@ class CombatSession:
         self._prize: int = 0
         self._is_double: bool = False
         self._players: list[NPC] = []
+        self._session: Session | None = None
         self._combat_type: CombatType | None = None
         self._random_tech_hit: dict[Monster, float] = {}
         self._combat_variables: dict[str, Any] = {}
@@ -81,10 +98,12 @@ class CombatSession:
         self.damage_tracker = DamageTracker()
         self.action_queue = ActionQueue()
         self.battle_log: list[BattleLogEntry] = []
+        self._private_battle_events: set[int] = set()
         self.current_action_id: int | None = None
         self._action_count = 0
         self._action_actor: NPC | Monster | None = None
         self._action_source: Technique | Item | Status | None = None
+        self._leaving_monster: Monster | None = None
         self._faint_causes: dict[UUID, BattleLogEntry] = {}
 
     # Players management
@@ -104,10 +123,14 @@ class CombatSession:
     def count_players(self) -> int:
         return len(self._players)
 
-    def set_players(self, players: list[NPC]) -> None:
+    def set_players(
+        self, players: list[NPC], *, session: Session | None = None
+    ) -> None:
+        """Register the teams and their game session."""
         if len(players) != 2:
             raise ValueError("CombatSession requires exactly two players.")
         self._players = players
+        self._session = session
 
     def remove_player(self, player: NPC) -> None:
         if player not in self._players:
@@ -118,6 +141,7 @@ class CombatSession:
     def reset_players(self) -> None:
         logger.debug("Reset players")
         self._players.clear()
+        self._session = None
 
     # Player operations
     @property
@@ -191,6 +215,21 @@ class CombatSession:
         if monster in self.monsters_in_play_right:
             return self.monsters_in_play_right
         return self.monsters_in_play_left
+
+    def get_technique_target_choices(
+        self, technique: Technique, user: Monster
+    ) -> Sequence[Monster]:
+        """Return the reference targets offered by the action menu."""
+        opponents = self.get_opponent_monsters(user)
+        if len(opponents) <= 1 or not technique.targets_enemy():
+            return [user] if technique.target["own_monster"] else opponents[:1]
+        if technique.behaviors.bypasses_selection:
+            if technique.target["enemy_monster"]:
+                return opponents[:1]
+            return [user]
+        if technique.target["own_monster"]:
+            return self.active_monsters
+        return opponents
 
     def get_party(self, monster: Monster) -> Sequence[Monster]:
         """Returns all non-fainted monsters in the party that owns this monster."""
@@ -604,7 +643,7 @@ class CombatSession:
     ) -> None:
         is_replacement = removed is None and self.turn > 1
         action = (
-            self._battle_action(removed or player)
+            self._battle_action(removed or player, leaving=removed)
             if removed or is_replacement
             else nullcontext()
         )
@@ -676,21 +715,28 @@ class CombatSession:
         self,
         actor: NPC | Monster | None,
         source: Technique | Item | Status | None = None,
+        *,
+        leaving: Monster | None = None,
     ) -> Iterator[None]:
         previous = (
             self.current_action_id,
             self._action_actor,
             self._action_source,
+            self._leaving_monster,
         )
         self._action_count += 1
         self.current_action_id = self._action_count
         self._action_actor, self._action_source = actor, source
+        self._leaving_monster = leaving
         try:
             yield
         finally:
-            self.current_action_id, self._action_actor, self._action_source = (
-                previous
-            )
+            (
+                self.current_action_id,
+                self._action_actor,
+                self._action_source,
+                self._leaving_monster,
+            ) = previous
 
     def get_battle_log(
         self,
@@ -725,10 +771,7 @@ class CombatSession:
         technique. Effects such as healing and proportional damage do not use
         that formula and return a reason in place of a multiplier.
         """
-        if technique.range not in range_map or not any(
-            technique.has_effect(effect)
-            for effect in _ELEMENTAL_DAMAGE_EFFECTS
-        ):
+        if not _multiplier_uses(technique):
             return TypeMatchup(None, "no_elemental_damage")
 
         target_types = target.types.current
@@ -741,6 +784,97 @@ class CombatSession:
         return TypeMatchup(
             formula.simple_damage_multiplier(attack_types, target_types)
         )
+
+    def get_battle_snapshot(self, actor: Monster) -> BattleSnapshot:
+        """Copy the public battle state for the ally choosing an action.
+
+        Call from the action menu with its current monster. Positions are
+        zero-based indices within each side's field roster. The actor ID
+        identifies its row in targets, and matchups are keyed by target ID.
+        Each call returns fresh JSON-compatible containers. Public sequence
+        numbers are assigned across the whole visible log before any query.
+        """
+        if (
+            self.is_pvp
+            or actor.is_fainted
+            or not any(
+                actor in self.field_monsters.get_monsters(player)
+                for player in self.human_players
+            )
+        ):
+            raise ValueError(
+                "A snapshot requires an active single-player ally."
+            )
+
+        targets: list[BattleTargetSnapshot] = []
+        for player in self.players:
+            for position, monster in enumerate(
+                self.field_monsters.get_monsters(player)
+            ):
+                if monster.is_fainted:
+                    continue
+                target_id = str(monster.instance_id)
+                targets.append(
+                    {
+                        "id": target_id,
+                        "name": monster.name,
+                        "side": "ally" if player.is_player else "opponent",
+                        "position": position,
+                    }
+                )
+
+        battle_log: list[BattleEventSnapshot] = []
+        for entry in self.get_battle_log():
+            if entry.sequence in self._private_battle_events:
+                continue
+            event = asdict(entry)
+            event["sequence"] = len(battle_log) + 1
+            for key in ("actor_id", "target_id"):
+                if event[key] is not None:
+                    event[key] = str(event[key])
+            battle_log.append(cast(BattleEventSnapshot, event))
+
+        session = self._session or local_session
+        selectable_moves = (
+            actor.moves.get_usable_moves(
+                session, self.get_opponent_monsters(actor)
+            )
+            or actor.moves.get_fallback_moves()
+        )
+        return {
+            "turn": self.turn,
+            "actor_id": str(actor.instance_id),
+            "environment_multiplier": (
+                get_environment_multiplier(session, actor)
+                if self._session is not None
+                else None
+            ),
+            "techniques": [
+                {
+                    "slug": technique.slug,
+                    "name": technique.name,
+                    "multiplier_uses": _multiplier_uses(technique),
+                    "environment_applies": any(
+                        technique.has_effect(effect)
+                        for effect in _ENVIRONMENT_DAMAGE_EFFECTS
+                    ),
+                    "matchups": {
+                        str(target.instance_id): self.get_type_matchup(
+                            technique, target, user=actor
+                        )._asdict()
+                        for target in self.get_technique_target_choices(
+                            technique, actor
+                        )
+                        if not target.is_fainted
+                        and technique.get_target_error(session, actor, target)
+                        is None
+                    },
+                }
+                for technique in selectable_moves
+            ],
+            "targets": targets,
+            "battle_log": battle_log,
+        }
 
     def record_battle_event(
         self,
@@ -791,6 +925,18 @@ class CombatSession:
             num_shakes=num_shakes,
         )
         self.battle_log.append(entry)
+        # Party-wide effects can record events about opponents on the bench.
+        # A monster leaving via a visible swap still participates in that action.
+        if any(
+            isinstance(monster, Monster)
+            and monster is not self._leaving_monster
+            and monster not in self.active_monsters
+            and not any(
+                monster in player.monsters for player in self.human_players
+            )
+            for monster in (actor, target)
+        ):
+            self._private_battle_events.add(entry.sequence)
         if target is not None and hp_change:
             if hp_change < 0 and target.is_fainted:
                 self._faint_causes[target.instance_id] = entry
@@ -856,11 +1002,14 @@ class CombatSession:
             with self._battle_action(None):
                 self.record_battle_event("faint", monster)
         else:
+            sequence = len(self.battle_log) + 1
+            if cause.sequence in self._private_battle_events:
+                self._private_battle_events.add(sequence)
             self.battle_log.append(
                 replace(
                     cause,
                     turn=self.turn,
-                    sequence=len(self.battle_log) + 1,
+                    sequence=sequence,
                     event_type="faint",
                     hp_change=None,
                     hit_count=None,
@@ -966,10 +1115,12 @@ class CombatSession:
         self.menu_visibility_map.clear()
         self.damage_tracker.clear_damage()
         self.battle_log.clear()
+        self._private_battle_events.clear()
         self.current_action_id = None
         self._action_count = 0
         self._action_actor = None
         self._action_source = None
+        self._leaving_monster = None
         self._faint_causes.clear()
         self.action_queue.clear_queue()
         self.action_queue.clear_history()

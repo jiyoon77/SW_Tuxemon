@@ -225,6 +225,16 @@ class Technique:
             session=session, target=target
         )
 
+    def get_target_error(
+        self, session: Session, user: Monster, target: Monster
+    ) -> str | None:
+        """Return the combat dialog key if the selected target is invalid."""
+        if not self.validate_monster(session, target):
+            return "cannot_use_tech_monster"
+        if self.has_effect("damage") and target == user:
+            return "combat_target_itself"
+        return None
+
     def recharge(self, amount: int = 1) -> None:
         self.cooldown.tick(amount)
 

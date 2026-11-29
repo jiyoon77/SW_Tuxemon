@@ -1,20 +1,29 @@
 # SPDX-License-Identifier: GPL-3.0
 # Copyright (c) 2014-2026 William Edwards <shadowapex@gmail.com>, Benjamin Bean <superman2k5@gmail.com>
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
+from sys import executable
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 
 from tuxemon import formula
+from tuxemon.combat.battle_snapshot import SNAPSHOT_META_KEY
 from tuxemon.combat.session import CombatSession
 from tuxemon.core.asset import init_assets
 from tuxemon.core.core_effect import TechEffectResult
 from tuxemon.database.runtime import db
+from tuxemon.db import Modifier
 from tuxemon.element import Element, ElementTypesHandler
 from tuxemon.entity.npc import NPC
+from tuxemon.event.actions.modify_money import ModifyMoneyAction
 from tuxemon.item.item import Item
+from tuxemon.money.controller import MoneyController
 from tuxemon.monster.monster import Monster
 from tuxemon.session import Session
 from tuxemon.shape import Shape
@@ -77,6 +86,34 @@ def use_queued_technique(battle, technique):
         session, action.method, action.user, action.target
     )
     return result
+
+
+@asynccontextmanager
+async def battle_assistant_client(combat, actor):
+    pytest.importorskip("mcp")
+    from mcp import Client
+    from mcp.client.stdio import StdioServerParameters
+
+    server = StdioServerParameters(
+        command=executable, args=["-m", "tuxemon.combat.assistant_server"]
+    )
+    async with Client(server, read_timeout_seconds=10) as client:
+
+        async def call(tool, arguments=None):
+            return await client.call_tool(
+                tool,
+                arguments,
+                meta={SNAPSHOT_META_KEY: combat.get_battle_snapshot(actor)},
+            )
+
+        yield client, call
+
+
+async def query_matchup(call, move, target):
+    return await call(
+        "get_type_matchup",
+        {"technique_slug": move.slug, "target_id": str(target.instance_id)},
+    )
 
 
 def test_hit_records_damage_before_result(battle):
@@ -817,13 +854,25 @@ def test_type_matchup_reads_current_types_without_changing_battle(battle):
         ),
     ],
 )
+@pytest.mark.parametrize(
+    "via_stdio",
+    [pytest.param(False, id="session"), pytest.param(True, id="stdio")],
+)
 def test_type_matchup_matches_damage_after_move_type(
-    battle, slug, user_type, target_type, previous_target_type, expected
+    battle,
+    slug,
+    user_type,
+    target_type,
+    previous_target_type,
+    expected,
+    via_stdio,
 ):
     session, combat, user, target = battle
     user.types.set_types([user_type])
     target.types.set_types([target_type])
     technique = Technique.create(slug)
+    combat.left_player.is_player = True
+    user.moves.replace_all_moves([technique])
 
     if previous_target_type is not None:
         previous_target = Monster.spawn_base("rockitten", 10)
@@ -846,6 +895,18 @@ def test_type_matchup_matches_damage_after_move_type(
     queued_actions = list(combat.action_queue.queue)
 
     matchup = combat.get_type_matchup(technique, target, user=user)
+    if via_stdio:
+
+        async def query():
+            async with battle_assistant_client(combat, user) as (_, call):
+                result = await query_matchup(call, technique, target)
+                assert not result.is_error
+                assert result.structured_content["type_matchup"] == {
+                    **matchup._asdict(),
+                    "uses": ["damage_to_effect_targets"],
+                }
+
+        asyncio.run(query())
 
     assert technique.types.get_type_slugs() == types_before
     assert technique.attempts == attempts_before
@@ -951,6 +1012,626 @@ def test_previous_turn_log_reads_flow_damage_by_target_id(battle):
         )
         assert damage.technique_slug == "flow"
         assert damage.hp_change == after - before < 0
+
+
+def test_battle_snapshot_serializes_same_named_targets_without_changing_battle(
+    battle,
+):
+    _, combat, user, target = battle
+    combat.left_player.is_player = True
+    combat.set_battle_format(True)
+    other = Monster.spawn_base("rockitten", 10)
+    other.types.set_types(["fire"])
+    reserve = Monster.spawn_base("rockitten", 10)
+    combat.right_player.monsters.extend([other, reserve])
+    combat.field_monsters.add_monster(combat.right_player, other)
+    flow = Technique.create("flow")
+    flow.target["enemy_monster"] = False
+    flow.target["enemy_team"] = True
+    mending = Technique.create("mending")
+    user.moves.replace_all_moves([flow, mending])
+
+    hp_before = {
+        str(mon.instance_id): mon.current_hp for mon in (target, other)
+    }
+    assert use_queued_technique(battle, flow).success
+    combat.next_turn()
+    flow.recharge()
+    expected_snapshot = combat.get_battle_snapshot(user)
+
+    reserved_move = Technique.create("one_two")
+    combat.enqueue_action(target, reserved_move, user)
+    combat.action_queue.schedule_action_in_turns(
+        combat.action_queue.queue[0], 1
+    )
+    monsters = (user, target, other, reserve)
+    hp_at_query = [mon.current_hp for mon in monsters]
+    turn = combat.turn
+    queue = [replace(action) for action in combat.action_queue.queue]
+    pending = [
+        (turn, replace(action)) for turn, action in combat.action_queue.pending
+    ]
+    log = combat.get_battle_log()
+
+    snapshot = combat.get_battle_snapshot(user)
+    payload = json.loads(json.dumps(snapshot, allow_nan=False))
+
+    assert payload == snapshot == expected_snapshot
+    assert payload["turn"] == turn == 2
+    assert payload["actor_id"] == str(user.instance_id)
+    assert payload["targets"] == [
+        {
+            "id": str(mon.instance_id),
+            "name": mon.name,
+            "side": side,
+            "position": position,
+        }
+        for mon, side, position in (
+            (user, "ally", 0),
+            (target, "opponent", 0),
+            (other, "opponent", 1),
+        )
+    ]
+    assert target.name == other.name
+    techniques = payload["techniques"]
+    assert [technique["slug"] for technique in techniques] == [
+        "flow",
+        "mending",
+    ]
+    for (technique, mon), serialized in zip(
+        ((flow, target), (mending, user)), techniques
+    ):
+        assert serialized["name"] == technique.name
+        assert serialized["matchups"] == {
+            str(mon.instance_id): combat.get_type_matchup(
+                technique, mon, user=user
+            )._asdict()
+        }
+    damage = {
+        event["target_id"]: event["hp_change"]
+        for event in payload["battle_log"]
+        if event["event_type"] == "damage"
+        and event["turn"] == turn - 1
+        and event["actor_id"] == payload["actor_id"]
+        and event["technique_slug"] == flow.slug
+    }
+    assert damage == {
+        str(mon.instance_id): mon.current_hp - hp_before[str(mon.instance_id)]
+        for mon in (target, other)
+    }
+
+    snapshot["battle_log"][0]["hp_change"] = 0
+    snapshot["techniques"][0]["matchups"].clear()
+    snapshot["targets"].clear()
+    assert combat.get_battle_snapshot(user) == payload
+    assert [mon.current_hp for mon in monsters] == hp_at_query
+    assert combat.turn == turn
+    assert combat.action_queue.queue == queue
+    assert combat.action_queue.pending == pending
+    assert combat.get_battle_log() == log
+
+
+def test_battle_snapshot_keeps_public_history_after_faint_and_swap(battle):
+    session, combat, user, target = battle
+    combat.left_player.is_player = True
+    opponent = combat.right_player
+    reserves = [Monster.spawn_base("rockitten", 10) for _ in range(2)]
+    hidden, incoming = reserves
+    opponent.monsters.extend(reserves)
+    hidden.current_hp = target.current_hp = 1
+    incoming.current_hp = 100
+    ram = Technique.create("ram")
+    ram.target["enemy_monster"] = False
+    ram.target["enemy_trainer"] = True
+    assert use_queued_technique(battle, ram).success
+    assert hidden.is_fainted and target.is_fainted
+    combat.record_faint(target)
+    assert incoming.current_hp < 100
+    assert {entry.target_id for entry in combat.get_battle_log()} == {
+        target.instance_id,
+        hidden.instance_id,
+        incoming.instance_id,
+    }
+    combat.field_monsters.remove_monster(opponent, target)
+    combat.next_turn()
+
+    snapshot = combat.get_battle_snapshot(user)
+    raw_log = combat.get_battle_log()
+    assert len(raw_log) > len(snapshot["battle_log"])
+    assert [event["sequence"] for event in snapshot["battle_log"]] == [1, 2, 3]
+    assert [entry["event_type"] for entry in snapshot["battle_log"]] == [
+        "damage",
+        "technique_result",
+        "faint",
+    ]
+    assert {entry["target_id"] for entry in snapshot["battle_log"]} == {
+        str(target.instance_id)
+    }
+
+    combat.add_monster_into_play(session, opponent, incoming)
+    replacement = Monster.spawn_base("rockitten", 10)
+    opponent.monsters.append(replacement)
+    combat.field_monsters.remove_monster(opponent, incoming)
+    combat.add_monster_into_play(session, opponent, replacement, incoming)
+
+    updated = combat.get_battle_snapshot(user)
+    assert [row["id"] for row in updated["targets"]] == [
+        str(user.instance_id),
+        str(replacement.instance_id),
+    ]
+    assert updated["battle_log"][:3] == snapshot["battle_log"]
+    assert [event["sequence"] for event in updated["battle_log"]] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+    ]
+    assert combat.get_battle_log()[: len(raw_log)] == raw_log
+    reveal, swap = updated["battle_log"][3:]
+    assert reveal["event_type"] == "replacement"
+    assert reveal["target_id"] == swap["actor_id"] == str(incoming.instance_id)
+    assert swap["event_type"] == "swap"
+    assert swap["target_id"] == str(replacement.instance_id)
+
+    players = list(combat.players)
+    combat.reset()
+    combat.set_players(players)
+    combat.add_monster_into_play(session, combat.left_player, user)
+    combat.add_monster_into_play(session, opponent, replacement)
+    assert combat.get_battle_snapshot(user)["battle_log"] == []
+    combat.next_turn()
+    combat.set_tech_hit(user, 0)
+    assert use_queued_technique(
+        (session, combat, user, replacement), Technique.create("ram")
+    ).success
+    assert [
+        entry["sequence"]
+        for entry in combat.get_battle_snapshot(user)["battle_log"]
+    ] == [1, 2]
+
+
+def test_battle_snapshot_rejects_ineligible_actors(battle):
+    _, combat, user, target = battle
+    combat.left_player.is_player = True
+    reserve = Monster.spawn_base("rockitten", 10)
+    combat.left_player.monsters.append(reserve)
+    for actor in (target, reserve):
+        with pytest.raises(ValueError, match="active single-player ally"):
+            combat.get_battle_snapshot(actor)
+    user.current_hp = 0
+    with pytest.raises(ValueError, match="active single-player ally"):
+        combat.get_battle_snapshot(user)
+    user.current_hp = 1
+    combat.is_pvp = True
+    with pytest.raises(ValueError, match="active single-player ally"):
+        combat.get_battle_snapshot(user)
+
+
+def test_battle_assistant_stdio(battle):
+    session, combat, user, target = battle
+    combat.left_player.is_player = True
+    combat.set_battle_format(True)
+    other = Monster.spawn_base("rockitten", 10)
+    other.types.set_types(["fire"])
+    hidden = Monster.spawn_base("rockitten", 10)
+    combat.right_player.monsters.extend([other, hidden])
+    combat.field_monsters.add_monster(combat.right_player, other)
+    flow = Technique.create("flow")
+    flow.target["enemy_monster"] = False
+    flow.target["enemy_trainer"] = True
+    mending = Technique.create("mending")
+    proportional = Technique.create("tooth_for_tooth")
+    gold_digger = Technique.create("gold_digger")
+    user.moves.replace_all_moves([flow, mending, proportional, gold_digger])
+    assert target.name == other.name
+    targets = (target, other)
+    for monster in (*targets, hidden):
+        monster.current_hp = 100
+
+    assert use_queued_technique(battle, flow).success
+    assert hidden.current_hp < 100
+    hp_changes = [monster.current_hp - 100 for monster in targets]
+    combat.next_turn()
+    flow.recharge()
+    combat.enqueue_action(other, Technique.create("one_two"), user)
+    combat.action_queue.schedule_action_in_turns(combat.action_queue.pop(), 2)
+    previous_turn = combat.turn - 1
+    raw_log = combat.get_battle_log()
+    hidden_id = str(hidden.instance_id)
+
+    async def check_tools():
+        async with battle_assistant_client(combat, user) as (client, call):
+            tools = {
+                tool.name: tool for tool in (await client.list_tools()).tools
+            }
+            assert set(tools) == {"get_battle_log", "get_type_matchup"}
+            assert all(
+                tool.annotations.read_only_hint for tool in tools.values()
+            )
+            assert set(tools["get_battle_log"].input_schema["properties"]) == {
+                "start_turn",
+                "end_turn",
+                "actor_id",
+                "target_id",
+            }
+
+            async def check_matchup(
+                move, monster, *, environment_applies, uses
+            ):
+                matchup = await query_matchup(call, move, monster)
+                assert not matchup.is_error
+                assert matchup.structured_content == {
+                    "reference_target_id": str(monster.instance_id),
+                    "type_matchup": {
+                        **combat.get_type_matchup(
+                            move, monster, user=user
+                        )._asdict(),
+                        "uses": uses,
+                    },
+                    "environment": {
+                        "applies": environment_applies,
+                        "multiplier": None,
+                        "reason": (
+                            "environment_unavailable"
+                            if environment_applies
+                            else "technique_does_not_use_environment"
+                        ),
+                    },
+                }
+                return matchup.structured_content["type_matchup"]
+
+            full = await call("get_battle_log")
+            assert not full.is_error
+            assert full.structured_content["turn"] == combat.turn
+            events = full.structured_content["events"]
+            assert [event["sequence"] for event in events] == [1, 2, 3]
+            assert hidden_id not in json.dumps(events)
+            assert "one_two" not in json.dumps(events)
+            for monster, hp_change in zip(targets, hp_changes):
+                target_id = str(monster.instance_id)
+                filtered = await call(
+                    "get_battle_log",
+                    {
+                        "start_turn": previous_turn,
+                        "end_turn": previous_turn,
+                        "actor_id": str(user.instance_id),
+                        "target_id": target_id,
+                    },
+                )
+                assert not filtered.is_error
+                selected = filtered.structured_content["events"]
+                assert selected == [
+                    event
+                    for event in events
+                    if event["target_id"] == target_id
+                ]
+                (damage,) = (
+                    event
+                    for event in selected
+                    if event["event_type"] == "damage"
+                )
+                assert damage["technique_slug"] == flow.slug
+                assert damage["hp_change"] == hp_change < 0
+
+            initial_matchup = await check_matchup(
+                flow,
+                target,
+                environment_applies=True,
+                uses=["damage_to_effect_targets"],
+            )
+            assert initial_matchup["multiplier"] == 1.0
+            target.types.set_types(["fire"])
+            updated_matchup = await check_matchup(
+                flow,
+                target,
+                environment_applies=True,
+                uses=["damage_to_effect_targets"],
+            )
+            assert updated_matchup["multiplier"] == 2.0
+            assert (await query_matchup(call, flow, other)).is_error
+
+            for move, monster in (
+                (mending, user),
+                (proportional, target),
+                (proportional, other),
+            ):
+                matchup = await check_matchup(
+                    move, monster, environment_applies=False, uses=[]
+                )
+                assert matchup == {
+                    "multiplier": None,
+                    "reason": "no_elemental_damage",
+                    "uses": [],
+                }
+
+            gold_matchup = await check_matchup(
+                gold_digger,
+                target,
+                environment_applies=False,
+                uses=["money_on_hit", "user_damage_on_miss"],
+            )
+            assert isinstance(gold_matchup["multiplier"], (int, float))
+
+            assert (await client.call_tool("get_battle_log")).is_error
+            assert (
+                await call("get_battle_log", {"target_id": hidden_id})
+            ).is_error
+            assert (
+                await call("get_battle_log", {"start_turn": 2, "end_turn": 1})
+            ).is_error
+            assert (
+                await call(
+                    "get_type_matchup",
+                    {"technique_slug": flow.slug, "target_id": hidden_id},
+                )
+            ).is_error
+            assert (
+                await call(
+                    "get_type_matchup",
+                    {
+                        "technique_slug": "ram",
+                        "target_id": str(target.instance_id),
+                    },
+                )
+            ).is_error
+            assert combat.get_battle_log() == raw_log
+
+            target.current_hp = 0
+            combat.record_faint(target)
+            combat.field_monsters.remove_monster(combat.right_player, target)
+            combat.add_monster_into_play(
+                session, combat.right_player, hidden, target
+            )
+            assert use_queued_technique(
+                (session, combat, user, other), flow
+            ).success
+            combat.next_turn()
+            refreshed = await call("get_battle_log")
+            assert refreshed.structured_content["turn"] == 3
+            assert (
+                refreshed.structured_content["events"][: len(events)] == events
+            )
+            assert refreshed.structured_content["events"][-1]["turn"] == 2
+            former_target_id = str(target.instance_id)
+            former_target = await call(
+                "get_battle_log", {"target_id": former_target_id}
+            )
+            assert not former_target.is_error
+            past_events = former_target.structured_content["events"]
+            assert past_events[-1]["event_type"] == "faint"
+            assert past_events[:-1] == [
+                event
+                for event in events
+                if event["target_id"] == former_target_id
+            ]
+            swaps = await call(
+                "get_battle_log", {"actor_id": former_target_id}
+            )
+            assert (
+                swaps.structured_content["events"][-1]["event_type"] == "swap"
+            )
+            assert (
+                await call(
+                    "get_type_matchup",
+                    {
+                        "technique_slug": flow.slug,
+                        "target_id": former_target_id,
+                    },
+                )
+            ).is_error
+            old_turn = await call(
+                "get_battle_log", {"end_turn": previous_turn}
+            )
+            assert old_turn.structured_content["events"] == events
+
+            players = list(combat.players)
+            combat.reset()
+            combat.set_players(players)
+            combat.field_monsters.add_monster(combat.left_player, user)
+            combat.field_monsters.add_monster(combat.right_player, other)
+            reset = await call("get_battle_log")
+            assert reset.structured_content == {"turn": 0, "events": []}
+
+    asyncio.run(asyncio.wait_for(check_tools(), timeout=30))
+
+
+def test_stdio_flood_uses_one_reference_target_for_both_opponents(battle):
+    _, combat, user, first = battle
+    combat.left_player.is_player = True
+    combat.set_battle_format(True)
+    second = Monster.spawn_base("rockitten", 10)
+    combat.right_player.monsters.append(second)
+    combat.field_monsters.add_monster(combat.right_player, second)
+    first.types.set_types(["fire"])
+    first.current_hp = second.current_hp = 100
+    flood = Technique.create("flood")
+    user.moves.replace_all_moves([flood])
+
+    async def check():
+        async with battle_assistant_client(combat, user) as (_, call):
+            reference = await query_matchup(call, flood, first)
+            rejected = await query_matchup(call, flood, second)
+            assert not reference.is_error
+            assert rejected.is_error
+            first_id = str(first.instance_id)
+            assert (
+                reference.structured_content["reference_target_id"] == first_id
+            )
+            assert first_id in rejected.content[0].text
+            return reference.structured_content["type_matchup"]["multiplier"]
+
+    multiplier = asyncio.run(check())
+    result = use_queued_technique(battle, flood)
+    assert result.element_multiplier == multiplier == 2.0
+    assert first.current_hp == second.current_hp == 100 - result.damage < 100
+
+
+def test_stdio_rejects_invalid_technique_targets(battle):
+    _, combat, user, awake = battle
+    combat.left_player.is_player = True
+    combat.set_battle_format(True)
+    asleep = Monster.spawn_base("rockitten", 10)
+    asleep.status.add_status(Status.create("noddingoff", asleep))
+    combat.right_player.monsters.append(asleep)
+    combat.field_monsters.add_monster(combat.right_player, asleep)
+    ram, dreamwalk = Technique.create("ram"), Technique.create("dreamwalk")
+    user.moves.replace_all_moves([ram, dreamwalk])
+
+    async def check():
+        async with battle_assistant_client(combat, user) as (_, call):
+            for move, valid, invalid in (
+                (ram, awake, user),
+                (dreamwalk, asleep, awake),
+            ):
+                result = await query_matchup(call, move, valid)
+                assert not result.is_error
+                assert result.structured_content["type_matchup"][
+                    "multiplier"
+                ] == (
+                    combat.get_type_matchup(move, valid, user=user).multiplier
+                )
+                rejected = await query_matchup(call, move, invalid)
+                assert rejected.is_error
+                assert (
+                    "Invalid target for the selected technique"
+                    in rejected.content[0].text
+                )
+
+    asyncio.run(check())
+
+
+def test_stdio_selectable_moves_during_recharge(battle):
+    _, combat, user, target = battle
+    combat.left_player.is_player = True
+    flow, mending = Technique.create("flow"), Technique.create("mending")
+    user.moves.replace_all_moves([flow, mending])
+    flow.cooldown.trigger()
+    struggle = Technique.create("struggle")
+
+    async def check():
+        async with battle_assistant_client(combat, user) as (_, call):
+            assert not (await query_matchup(call, mending, user)).is_error
+            assert (await query_matchup(call, flow, target)).is_error
+            assert (await query_matchup(call, struggle, target)).is_error
+            user.moves.replace_all_moves([flow])
+            assert not (await query_matchup(call, struggle, target)).is_error
+            assert (await query_matchup(call, flow, target)).is_error
+            assert flow.is_recharging
+            flow.recharge()
+            assert not (await query_matchup(call, flow, target)).is_error
+            assert (await query_matchup(call, struggle, target)).is_error
+
+    asyncio.run(check())
+
+
+def test_stdio_environment_uses_current_conditions_and_type(
+    battle, monkeypatch
+):
+    session, combat, user, target = battle
+    players = list(combat.players)
+    players[0].is_player = True
+    user.types.set_types(["earth"])
+    ram = Technique.create("ram")
+    user.moves.replace_all_moves([ram])
+    monkeypatch.setattr(session.time, "hemisphere", "northern")
+    monkeypatch.setattr(
+        session.time, "get_current_time", lambda: datetime(2026, 7, 15)
+    )
+    monkeypatch.setattr(
+        formula, "simple_damage_calculate", lambda *_: (20, 1.0)
+    )
+
+    combat.set_players(players, session=session)
+
+    async def check():
+        async with battle_assistant_client(combat, user) as (_, call):
+
+            async def check_bonus(expected):
+                assert (
+                    combat.get_battle_snapshot(user)["environment_multiplier"]
+                    == expected
+                )
+                response = await query_matchup(call, ram, target)
+                assert response.structured_content["environment"] == {
+                    "applies": True,
+                    "multiplier": expected,
+                    "reason": None,
+                }
+
+            await check_bonus(1.0)
+            assert combat.apply_item(
+                session, Item.create("fire_berry"), players[0], user
+            ).success
+            assert user.has_type("fire")
+            await check_bonus(1.1)
+
+            target.current_hp = 100
+            assert use_queued_technique(battle, ram).success
+            assert target.current_hp == 78
+            ram.recharge()
+
+            monkeypatch.setattr(
+                session.time, "get_current_time", lambda: datetime(2026, 9, 22)
+            )
+            await check_bonus(1.0)
+
+            session.client.weather_manager = MagicMock()
+            session.client.weather_manager.current_weather.modifiers = [
+                Modifier(attribute="type", values=["fire"], multiplier=1.2)
+            ]
+            await check_bonus(1.2)
+            assert use_queued_technique(battle, ram).success
+            assert target.current_hp == 54
+
+    asyncio.run(check())
+
+
+def test_stdio_gold_digger_explains_hit_and_miss(battle):
+    session, combat, user, target = battle
+    player = combat.left_player
+    session.set_player(player)
+    user.set_owner(player)
+    player.money_controller = MoneyController(player)
+    wallet = player.money_controller.money_manager
+    session.client.get_npc.return_value = player
+    execute = session.client.event_engine.execute_action
+
+    def modify_money(name, arguments, immediate):
+        assert name == "modify_money" and immediate
+        ModifyMoneyAction(*arguments).start(session)
+
+    execute.side_effect = modify_money
+    move = Technique.create("gold_digger")
+    user.moves.replace_all_moves([move])
+    amount, multiplier = formula.simple_damage_calculate(move, user, target)
+    assert amount > 0
+    target_hp, user_hp = target.current_hp, user.current_hp
+
+    async def check():
+        async with battle_assistant_client(combat, user) as (_, call):
+            for roll in (0, 1):
+                combat.set_tech_hit(user, roll)
+                response = await query_matchup(call, move, target)
+                assert response.structured_content["type_matchup"] == {
+                    "multiplier": multiplier,
+                    "reason": None,
+                    "uses": ["money_on_hit", "user_damage_on_miss"],
+                }
+                assert use_queued_technique(battle, move).success == (
+                    roll == 0
+                )
+                assert target.current_hp == target_hp
+                assert wallet.get_money() == amount
+                assert user.current_hp == (
+                    user_hp if roll == 0 else max(0, user_hp - amount)
+                )
+                move.recharge()
+            execute.assert_called_once_with(
+                "modify_money", ["player", amount], True
+            )
+
+    asyncio.run(check())
 
 
 def test_zero_hp_change_has_no_damage_event(battle, monkeypatch):

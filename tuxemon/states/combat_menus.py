@@ -582,12 +582,13 @@ class MainCombatMenuState(PopUpMenu[MenuGameObj]):
                     )
                 )
             else:
-                enemy = self.opponents[0]
+                choices = self.combat_session.get_technique_target_choices(
+                    technique, self.monster
+                )
+                if not choices:
+                    return
                 surface = Surface(self.rect.size)
-                if technique.target["own_monster"]:
-                    mon = MenuItem(surface, None, None, self.monster)
-                else:
-                    mon = MenuItem(surface, None, None, enemy)
+                mon = MenuItem(surface, None, None, choices[0])
                 enqueue_technique(technique, mon)
 
         def enqueue_technique(
@@ -598,15 +599,12 @@ class MainCombatMenuState(PopUpMenu[MenuGameObj]):
             target = menu_item.game_object
 
             # Check if the technique can be used on the target
-            if not technique.validate_monster(self.session, target):
+            error = technique.get_target_error(
+                self.session, self.monster, target
+            )
+            if error:
                 params = {"name": technique.name.upper()}
-                msg = T.format("cannot_use_tech_monster", params)
-                open_dialog(self.client, [msg], dialog_speed="max")
-                return
-
-            if technique.has_effect("damage") and target == self.monster:
-                params = {"name": technique.name.upper()}
-                msg = T.format("combat_target_itself", params)
+                msg = T.format(error, params)
                 open_dialog(self.client, [msg], dialog_speed="max")
                 return
 
@@ -663,33 +661,15 @@ class CombatTargetMenuState(Menu[Monster]):
         """Generates menu items based on targeting rules for 2vs2 or 1vs2 combat."""
         self.targeting_map.clear()
 
-        if self.technique.behaviors.bypasses_selection:
-            if self.technique.target.get("enemy_monster"):
-                for player, monsters in self.combat_session.field_monsters.get_all_monsters().items():
-                    if player != self.character and monsters:
-                        yield self._create_menu_item(monsters[0])
-                        break
-            else:
-                yield self._create_menu_item(self.monster)
-            return
-
-        for (
-            player,
-            monsters,
-        ) in self.combat_session.field_monsters.get_all_monsters().items():
+        allies = self.combat_session.get_own_monsters(self.monster)
+        for monster in self.combat_session.get_technique_target_choices(
+            self.technique, self.monster
+        ):
             targeting_class = (
-                "own_monster" if player == self.character else "enemy_monster"
+                "own_monster" if monster in allies else "enemy_monster"
             )
-            self.targeting_map[targeting_class].extend(monsters)
-
-            show = self.technique.target.get(targeting_class)
-            if not show and targeting_class == "enemy_monster":
-                show = self.technique.targets_enemy()
-            if not show:
-                continue
-
-            for monster in monsters:
-                yield self._create_menu_item(monster)
+            self.targeting_map[targeting_class].append(monster)
+            yield self._create_menu_item(monster)
 
     def _create_menu_item(self, monster: Monster) -> MenuItem[Monster]:
         """Creates a menu item for a given monster."""
@@ -780,7 +760,6 @@ class CombatTargetMenuState(Menu[Monster]):
         items = [i for i in self.menu_items if i.enabled]
         if len(items) == 1:
             self.on_menu_selection(items[0])
-
 
     def on_menu_selection_change(self) -> None:
         """Handles border updates when selection changes."""
