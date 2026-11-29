@@ -75,7 +75,7 @@ class BattleTechniqueSnapshot(TypedDict):
 class BattleSnapshot(TypedDict):
     turn: int
     actor_id: str
-    battle_start_environment_multiplier: float | None
+    environment_multiplier: float | None
     techniques: list[BattleTechniqueSnapshot]
     targets: list[BattleTargetSnapshot]
     battle_log: list[BattleEventSnapshot]

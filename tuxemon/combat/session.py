@@ -88,8 +88,7 @@ class CombatSession:
         self._prize: int = 0
         self._is_double: bool = False
         self._players: list[NPC] = []
-        self._battle_start_environment: dict[UUID, float] = {}
-        self._session = local_session
+        self._session: Session | None = None
         self._combat_type: CombatType | None = None
         self._random_tech_hit: dict[Monster, float] = {}
         self._combat_variables: dict[str, Any] = {}
@@ -127,20 +126,11 @@ class CombatSession:
     def set_players(
         self, players: list[NPC], *, session: Session | None = None
     ) -> None:
-        """Register the teams and capture each ally's bonus at battle start."""
+        """Register the teams and their game session."""
         if len(players) != 2:
             raise ValueError("CombatSession requires exactly two players.")
         self._players = players
-        self._session = session if session is not None else local_session
-        self._battle_start_environment.clear()
-        if session is not None and not self.is_pvp:
-            self._battle_start_environment = {
-                monster.instance_id: get_environment_multiplier(
-                    session, monster
-                )
-                for player in self.human_players
-                for monster in player.monsters
-            }
+        self._session = session
 
     def remove_player(self, player: NPC) -> None:
         if player not in self._players:
@@ -151,8 +141,7 @@ class CombatSession:
     def reset_players(self) -> None:
         logger.debug("Reset players")
         self._players.clear()
-        self._battle_start_environment.clear()
-        self._session = local_session
+        self._session = None
 
     # Player operations
     @property
@@ -845,17 +834,20 @@ class CombatSession:
                     event[key] = str(event[key])
             battle_log.append(cast(BattleEventSnapshot, event))
 
+        session = self._session or local_session
         selectable_moves = (
             actor.moves.get_usable_moves(
-                self._session, self.get_opponent_monsters(actor)
+                session, self.get_opponent_monsters(actor)
             )
             or actor.moves.get_fallback_moves()
         )
         return {
             "turn": self.turn,
             "actor_id": str(actor.instance_id),
-            "battle_start_environment_multiplier": self._battle_start_environment.get(
-                actor.instance_id
+            "environment_multiplier": (
+                get_environment_multiplier(session, actor)
+                if self._session is not None
+                else None
             ),
             "techniques": [
                 {
@@ -874,9 +866,7 @@ class CombatSession:
                             technique, actor
                         )
                         if not target.is_fainted
-                        and technique.get_target_error(
-                            self._session, actor, target
-                        )
+                        and technique.get_target_error(session, actor, target)
                         is None
                     },
                 }

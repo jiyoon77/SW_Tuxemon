@@ -99,8 +99,9 @@ def get_type_matchup(
 
     Select an available move and its action-menu reference target. Splash
     calculates damage once against reference_target_id for all recipients.
-    Type matchup uses identify what the multiplier scales. The environment
-    value is the acting ally's weather and season multiplier at battle start.
+    type_matchup.uses lists what the multiplier scales. The environment
+    multiplier uses the acting ally's current types and the weather and
+    season at the time of the query.
     """
     snapshot = _get_snapshot(ctx)
     target = str(target_id)
@@ -116,15 +117,13 @@ def get_type_matchup(
                 raise ToolError(message)
             applies = technique["environment_applies"]
             multiplier = (
-                snapshot["battle_start_environment_multiplier"]
-                if applies
-                else None
+                snapshot["environment_multiplier"] if applies else None
             )
             reason = None
             if not applies:
                 reason = "technique_does_not_use_environment"
             elif multiplier is None:
-                reason = "battle_start_environment_unavailable"
+                reason = "environment_unavailable"
             return {
                 "reference_target_id": target,
                 "type_matchup": {

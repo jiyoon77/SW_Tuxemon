@@ -1273,7 +1273,7 @@ def test_battle_assistant_stdio(battle):
                         "applies": environment_applies,
                         "multiplier": None,
                         "reason": (
-                            "battle_start_environment_unavailable"
+                            "environment_unavailable"
                             if environment_applies
                             else "technique_does_not_use_environment"
                         ),
@@ -1525,48 +1525,64 @@ def test_stdio_selectable_moves_during_recharge(battle):
     asyncio.run(check())
 
 
-def test_stdio_environment_is_captured_for_each_battle(battle, monkeypatch):
+def test_stdio_environment_uses_current_conditions_and_type(
+    battle, monkeypatch
+):
     session, combat, user, target = battle
     players = list(combat.players)
     players[0].is_player = True
-    user.types.set_types(["fire"])
-    flow = Technique.create("flow")
-    user.moves.replace_all_moves([flow])
+    user.types.set_types(["earth"])
+    ram = Technique.create("ram")
+    user.moves.replace_all_moves([ram])
     monkeypatch.setattr(session.time, "hemisphere", "northern")
     monkeypatch.setattr(
         session.time, "get_current_time", lambda: datetime(2026, 7, 15)
     )
+    monkeypatch.setattr(
+        formula, "simple_damage_calculate", lambda *_: (20, 1.0)
+    )
 
-    def start_battle():
-        combat.reset()
-        combat.set_players(list(players), session=session)
-        combat.field_monsters.add_monster(players[0], user)
-        combat.field_monsters.add_monster(players[1], target)
+    combat.set_players(players, session=session)
 
     async def check():
-        start_battle()
         async with battle_assistant_client(combat, user) as (_, call):
 
             async def check_bonus(expected):
-                response = await query_matchup(call, flow, target)
+                assert (
+                    combat.get_battle_snapshot(user)["environment_multiplier"]
+                    == expected
+                )
+                response = await query_matchup(call, ram, target)
                 assert response.structured_content["environment"] == {
                     "applies": True,
                     "multiplier": expected,
                     "reason": None,
                 }
 
+            await check_bonus(1.0)
+            assert combat.apply_item(
+                session, Item.create("fire_berry"), players[0], user
+            ).success
+            assert user.has_type("fire")
             await check_bonus(1.1)
-            user.types.set_types(["water"])
+
+            target.current_hp = 100
+            assert use_queued_technique(battle, ram).success
+            assert target.current_hp == 78
+            ram.recharge()
+
             monkeypatch.setattr(
-                session.time, "get_current_time", lambda: datetime(2026, 1, 15)
+                session.time, "get_current_time", lambda: datetime(2026, 9, 22)
             )
+            await check_bonus(1.0)
+
             session.client.weather_manager = MagicMock()
             session.client.weather_manager.current_weather.modifiers = [
-                Modifier(attribute="type", values=["water"], multiplier=1.2)
+                Modifier(attribute="type", values=["fire"], multiplier=1.2)
             ]
-            await check_bonus(1.1)
-            start_battle()
             await check_bonus(1.2)
+            assert use_queued_technique(battle, ram).success
+            assert target.current_hp == 54
 
     asyncio.run(check())
 
