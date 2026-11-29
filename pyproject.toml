@@ -37,7 +37,7 @@ source = "https://github.com/Tuxemon/Tuxemon"
 tuxemon = "tuxemon.__main__:main"
 
 [project.optional-dependencies]
-mcp = ["mcp>=2.3,<3"]
+mcp = ["mcp>=2.3,<3", "httpx2>=2.10,<3"]
 test = [
     "pytest",
     "pytest-mock",
