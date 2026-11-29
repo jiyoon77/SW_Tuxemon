@@ -232,9 +232,15 @@ def test_turn_close_sync(pair):
 def test_result_texts(pair):
     from tuxemon.db import OutputBattle
 
+    from mods.team10.pvp.game_ui import text
+
     host, guest = pair
-    assert "won" in host.track_battle_results(OutputBattle.WON, [host.local_npc]).lower()
-    assert "lost" in guest.track_battle_results(OutputBattle.WON, [guest.remote_npc]).lower()
+    # compare with the translated text so the test passes in any game language
+    won = text("pvp_you_won", name=host.pvp.opponent_name)
+    lost = text("pvp_you_lost", name=guest.pvp.opponent_name)
+    assert won != lost
+    assert host.track_battle_results(OutputBattle.WON, [host.local_npc]) == won
+    assert guest.track_battle_results(OutputBattle.WON, [guest.remote_npc]) == lost
     assert host.track_battle_results(OutputBattle.LOST, [host.local_npc]) == ""
     assert host.award_experience_and_money(host.parties["host"][0]) is None
 
