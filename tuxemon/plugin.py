@@ -299,12 +299,17 @@ class PluginManager:
         """
         Extract all classes from a module that match the interface.
         """
-        predicate = (
-            inspect.isclass
-            if interface is PluginObject
-            else lambda c: inspect.isclass(c) and issubclass(c, interface)
+        # Generic aliases can report a class via __class__ on Python 3.10.
+        return inspect.getmembers(
+            module,
+            predicate=lambda candidate: (
+                issubclass(type(candidate), type)
+                and (
+                    interface is PluginObject
+                    or issubclass(candidate, interface)
+                )
+            ),
         )
-        return inspect.getmembers(module, predicate=predicate)
 
     def _get_plugins_from_module(
         self, module: ModuleType, module_name: str, interface: type
