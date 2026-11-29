@@ -21,6 +21,7 @@ from tuxemon.ui.text import TextArea
 def make_combat(config: TuxemonConfig) -> CombatState:
     combat = CombatState.__new__(CombatState)
     client = SimpleNamespace(
+        active_states=(),
         config=config,
         context=SimpleNamespace(resolution=(800, 600)),
         event_bus=EventBus(),

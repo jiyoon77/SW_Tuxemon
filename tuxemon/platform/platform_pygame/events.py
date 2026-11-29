@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
+from ctypes import CDLL, c_int, c_uint8, c_uint32
 from dataclasses import dataclass, field
+from enum import Enum, auto
+from functools import partial
+from pathlib import Path
 from typing import ClassVar
 
 import pygame as pg
@@ -29,14 +33,196 @@ HORIZONTAL_AXIS = 0
 VERTICAL_AXIS = 1
 
 
+class _Composition(Enum):
+    IDLE = auto()
+    EDITING = auto()
+    ENTER_DURING_EDITING = auto()
+    AWAITING_ENTER_RELEASE = auto()
+
+
 class PygameEventQueueHandler(EventQueueHandler):
     """Handle all events from the pygame event queue."""
 
+    _TEXT_KEYS = {
+        pg.K_UP: buttons.UP,
+        pg.K_DOWN: buttons.DOWN,
+        pg.K_ESCAPE: buttons.BACK,
+        pg.K_RETURN: buttons.A,
+        pg.K_KP_ENTER: buttons.A,
+        pg.K_BACKSPACE: events.BACKSPACE,
+    }
+    _WINDOWS_KEY_RELEASE = (0x0101, 0x0105, 0x0291)  # WM_(SYS/IME)KEYUP
+    _WINDOWS_TEXT_KEYS = {0x08: events.BACKSPACE, 0x0D: buttons.A}
+    _WINDOWS_TEXT_SCAN_CODES = {0x0E: events.BACKSPACE, 0x1C: buttons.A}
+
     def __init__(self) -> None:
         super().__init__()
+        self._battle_menu_input = False
+        self._text_input_active = False
+        self._composition = _Composition.IDLE
+        self._text_enter_down = False
+        self._restore_windows_events: Callable[[], int] | None = None
+
+    def set_battle_menu_input(self, enabled: bool) -> None:
+        if self._battle_menu_input == enabled:
+            return
+        self._battle_menu_input = enabled
+        # Keep the IME from consuming letter shortcuts on the action menu.
+        if enabled:
+            pg.key.stop_text_input()
+        else:
+            pg.key.start_text_input()
+
+    def start_text_input(self, rect: Rect) -> None:
+        if not self._text_input_active:
+            pg.key.start_text_input()
+            self._text_input_active = True
+            self._watch_windows_key_releases()
+        pg.key.set_text_input_rect(rect)
+
+    def stop_text_input(self, *, restore_legacy: bool = False) -> None:
+        if self._text_input_active:
+            pg.key.stop_text_input()
+            self._text_input_active = False
+            self._composition = _Composition.IDLE
+            self._text_enter_down = False
+            if self._restore_windows_events is not None:
+                self._restore_windows_events()
+                self._restore_windows_events = None
+        if restore_legacy:
+            # Pygame uses SDL text events to populate KEYDOWN.unicode.
+            pg.key.set_text_input_rect(Rect(0, 0, 0, 0))
+            pg.key.start_text_input()
+
+    def _watch_windows_key_releases(self) -> None:
+        if (
+            pg.display.get_driver() != "windows"
+            or pg.get_sdl_version()[0] != 2
+        ):
+            return
+        # SDL can omit KEYUP for an Enter press that the IME consumed.
+        # Pygame's event mask alone does not enable native SDL_SYSWMEVENTs.
+        try:
+            sdl = CDLL(str(Path(pg.__file__).with_name("SDL2.dll")))
+            event_state = sdl.SDL_EventState
+        except (AttributeError, OSError):
+            logger.warning(
+                "Could not watch Windows key releases.", exc_info=True
+            )
+            return
+        event_state.argtypes = [c_uint32, c_int]
+        event_state.restype = c_uint8
+        previous = event_state(pg.SYSWMEVENT, 1)
+        self._restore_windows_events = partial(
+            event_state, pg.SYSWMEVENT, previous
+        )
+
+    def _released_text_button(self, event: Event) -> int | None:
+        if event.type == pg.KEYUP:
+            return self._TEXT_KEYS.get(event.key)
+        if (
+            event.type == pg.SYSWMEVENT
+            and getattr(event, "msg", None) in self._WINDOWS_KEY_RELEASE
+        ):
+            scan_code = (getattr(event, "lparam", 0) >> 16) & 0xFF
+            return self._WINDOWS_TEXT_KEYS.get(
+                event.wparam, self._WINDOWS_TEXT_SCAN_CODES.get(scan_code)
+            )
+        return None
 
     def process_events(self) -> Generator[PlayerInput, None, None]:
+        composition_ended = False
         for pg_event in pg.event.get():
+            if (
+                self._battle_menu_input
+                and pg_event.type == pg.KEYDOWN
+                and pg_event.key == pg.K_h
+            ):
+                # Send the menu's shortcut even when the IME supplies no text.
+                event = PlayerInput(events.UNICODE, "h", hold_time=1)
+                if all(f(event) for f in self._filters):
+                    yield event
+                continue
+            if pg_event.type in (pg.TEXTEDITING, pg.TEXTINPUT):
+                if self._text_input_active:
+                    editing = pg_event.type == pg.TEXTEDITING
+                    if editing and pg_event.text:
+                        if (
+                            self._composition
+                            is not _Composition.ENTER_DURING_EDITING
+                        ):
+                            self._composition = _Composition.EDITING
+                    elif self._composition is _Composition.EDITING:
+                        # The Enter that committed this text may arrive in a later frame.
+                        self._composition = _Composition.AWAITING_ENTER_RELEASE
+                        composition_ended = True
+                    elif (
+                        self._composition is _Composition.ENTER_DURING_EDITING
+                    ):
+                        self._composition = _Composition.IDLE
+                        composition_ended = True
+                    button = (
+                        events.TEXT_EDITING if editing else events.TEXT_INPUT
+                    )
+                    event = PlayerInput(button, pg_event.text, hold_time=1)
+                    if all(f(event) for f in self._filters):
+                        yield event
+                continue
+
+            if self._text_input_active:
+                released_button = self._released_text_button(pg_event)
+                if released_button == buttons.A:
+                    self._text_enter_down = False
+                    if self._composition is _Composition.EDITING:
+                        self._composition = _Composition.ENTER_DURING_EDITING
+                    elif (
+                        self._composition
+                        is _Composition.AWAITING_ENTER_RELEASE
+                    ):
+                        self._composition = _Composition.IDLE
+                    composition_ended = False
+                elif (
+                    released_button == events.BACKSPACE
+                    and self._composition
+                    is _Composition.AWAITING_ENTER_RELEASE
+                ):
+                    # Backspace can cancel the last composing character.
+                    self._composition = _Composition.IDLE
+
+            if self._text_input_active and pg_event.type == pg.KEYDOWN:
+                button = self._TEXT_KEYS.get(pg_event.key)
+                key_text = getattr(pg_event, "unicode", "")
+                if button == buttons.A:
+                    if self._text_enter_down:
+                        continue
+                    self._text_enter_down = True
+                    if self._composition is _Composition.EDITING:
+                        self._composition = _Composition.ENTER_DURING_EDITING
+                    if self._composition is not _Composition.IDLE:
+                        continue
+                elif (
+                    self._composition is _Composition.AWAITING_ENTER_RELEASE
+                    and not composition_ended
+                    and key_text
+                    and key_text.isprintable()
+                ):
+                    self._composition = _Composition.IDLE
+                if button is not None and (
+                    button in (buttons.A, buttons.BACK)
+                    or (
+                        not composition_ended
+                        and self._composition
+                        not in (
+                            _Composition.EDITING,
+                            _Composition.ENTER_DURING_EDITING,
+                        )
+                    )
+                ):
+                    event = PlayerInput(button, 1, hold_time=1)
+                    if all(f(event) for f in self._filters):
+                        yield event
+                continue
+
             for input_handler in self.get_input_handlers():
                 input_handler.process_event(pg_event)
 

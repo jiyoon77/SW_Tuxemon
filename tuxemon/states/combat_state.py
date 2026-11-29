@@ -45,6 +45,7 @@ from pygame.rect import Rect
 from tuxemon.ai.manager import AIManager
 from tuxemon.animation import Task, TaskBase
 from tuxemon.animation_entity import AnimationManager
+from tuxemon.combat.assistant_requests import BattleAssistantRequests
 from tuxemon.combat.combat_context import CombatContext
 from tuxemon.combat.machine import CombatMachine, CombatPhase
 from tuxemon.combat.reward_system import RewardSystem
@@ -67,6 +68,7 @@ from tuxemon.monster.renderer import MonsterRenderer
 from tuxemon.platform.const import buttons
 from tuxemon.platform.const.sizes import PARTY_LIMIT
 from tuxemon.state.state import State
+from tuxemon.states import battle_assistant, combat_menus
 from tuxemon.states.combat_animations import CombatAnimations
 from tuxemon.states.monster_menu import MonsterMenuState
 from tuxemon.status.status import Status
@@ -169,6 +171,7 @@ class CombatState(CombatAnimations):
         self._entry_index = 0
         # player => home areas on screen
         super().__init__(client=client, teams=context.teams, **kwargs)
+        self.assistant_requests = BattleAssistantRequests(client.queue_command)
         self.combat_session = self.client.combat_session
         self.combat_session.is_pvp = context.is_pvp
         self.unregister_event_handlers()
@@ -244,6 +247,24 @@ class CombatState(CombatAnimations):
         return False
 
     @property
+    def is_assistant_open(self) -> bool:
+        return any(
+            isinstance(state, battle_assistant.BattleAssistantState)
+            and state.combat is self
+            for state in self.client.active_states
+        )
+
+    def can_open_assistant(self) -> bool:
+        menu = self.client.current_state
+        return (
+            not self.combat_session.is_pvp
+            and self.phase is CombatPhase.DECISION
+            and isinstance(menu, combat_menus.MainCombatMenuState)
+            and menu.combat is self
+            and not self.is_assistant_open
+        )
+
+    @property
     def effective_battle_speed(self) -> int:
         if self.combat_session.is_pvp:
             return 1
@@ -266,6 +287,9 @@ class CombatState(CombatAnimations):
 
     def update(self, dt: float) -> None:
         """Update combat in normal-sized steps at the chosen playback speed."""
+        if self.is_assistant_open:
+            return
+
         # A large step can make multiple tasks fire in insertion order
         # instead of in deadline order.
         for _ in range(self.effective_battle_speed):
@@ -1082,6 +1106,7 @@ class CombatState(CombatAnimations):
 
     def end_combat(self) -> None:
         """End the combat."""
+        self.assistant_requests.close()
         self.event_bus.publish("clean_combat")
         for player in self.combat_session.players:
             player.battle_last_used_item_slug = None
@@ -1107,6 +1132,10 @@ class CombatState(CombatAnimations):
                 self.client.push_state("FadeOutTransition", caller=self)
         else:
             self.client.push_state("FadeOutTransition", caller=self)
+
+    def shutdown(self) -> None:
+        self.assistant_requests.close()
+        super().shutdown()
 
     def unregister_event_handlers(self) -> None:
         for event, handler_name in EVENT_HANDLERS.items():

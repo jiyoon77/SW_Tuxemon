@@ -220,6 +220,10 @@ class BaseClient(ABC):
 
     def on_state_change(self) -> None:
         logger.debug("State change detected. Resetting controls.")
+        state = self.current_state
+        self.input_manager.event_queue.set_battle_menu_input(
+            state is not None and state.name == "MainCombatMenuState"
+        )
         self.event_manager.release_controls(self.input_manager)
 
     def quit(self) -> None:
@@ -228,12 +232,19 @@ class BaseClient(ABC):
 
     def perform_cleanup(self) -> None:
         """Handles necessary cleanup before shutting down."""
+        self.close_battle_assistant_requests()
         self.map_loader.clear_cache()
         self.current_music.stop()
         self.event_bus.reset_all_events()
         local_session.reset()
         local_session.reset_time()
         logger.info("Performing cleanup before exiting...")
+
+    def close_battle_assistant_requests(self) -> None:
+        """Close the assistant even if the game exits with combat still open."""
+        combat = self._active_combat()
+        if combat is not None:
+            combat.assistant_requests.close()
 
     def update_states(self, time_delta: float) -> None:
         """
@@ -269,9 +280,10 @@ class BaseClient(ABC):
             logger.debug(f"Event Data: {str(self.event_data)}")
 
         combat = self._active_combat()
+        combat_paused = combat is not None and combat.is_assistant_open
         if combat is None:
             self.alert_manager.update(time_delta)
-        else:
+        elif not combat_paused:
             self.alert_manager.update(
                 time_delta,
                 accelerated_area=combat.text_area,
@@ -286,7 +298,8 @@ class BaseClient(ABC):
         if self.state_manager.current_state is None:
             self.state = ClientState.EXITING
 
-        self.active_effect_manager.update(local_session, time_delta)
+        if not combat_paused:
+            self.active_effect_manager.update(local_session, time_delta)
 
     def _active_combat(self) -> CombatState | None:
         from tuxemon.states.combat_state import CombatState
@@ -303,11 +316,17 @@ class BaseClient(ABC):
     def _battle_speed_events(
         self, events: Iterable[PlayerInput]
     ) -> Iterator[PlayerInput]:
+        combat = self._active_combat()
+        # Esc can close the assistant before Tab is yielded in the same batch.
+        assistant_was_open = combat is not None and combat.is_assistant_open
         for event in events:
             if event.button != buttons.BATTLE_SPEED:
                 yield event
             elif (
-                event.pressed and (combat := self._active_combat()) is not None
+                event.pressed
+                and not assistant_was_open
+                and (combat := self._active_combat()) is not None
+                and not combat.is_assistant_open
             ):
                 combat.cycle_battle_speed()
 
