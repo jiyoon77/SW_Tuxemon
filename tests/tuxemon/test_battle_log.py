@@ -13,6 +13,7 @@ from uuid import uuid4
 import pytest
 
 from tuxemon import formula
+from tuxemon.combat.assistant_client import BattleAssistantClient
 from tuxemon.combat.battle_snapshot import SNAPSHOT_META_KEY
 from tuxemon.combat.session import CombatSession
 from tuxemon.core.asset import init_assets
@@ -114,6 +115,313 @@ async def query_matchup(call, move, target):
         "get_type_matchup",
         {"technique_slug": move.slug, "target_id": str(target.instance_id)},
     )
+
+
+@pytest.fixture
+def mcp_server_processes(monkeypatch):
+    pytest.importorskip("mcp")
+    from mcp.client import stdio
+
+    processes = []
+    spawn = stdio._create_platform_compatible_process
+
+    async def track_process(*args, **kwargs):
+        process = await spawn(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(
+        stdio, "_create_platform_compatible_process", track_process
+    )
+    return processes
+
+
+def test_battle_assistant_game_client_stdio(battle, mcp_server_processes):
+    _, combat, user, target = battle
+    combat.left_player.is_player = True
+    combat.set_battle_format(True)
+    other = Monster.spawn_base("rockitten", 10)
+    combat.right_player.monsters.append(other)
+    combat.field_monsters.add_monster(combat.right_player, other)
+    target.types.set_types(["fire"])
+    target.current_hp = other.current_hp = 100
+    flood = Technique.create("flood")
+    user.moves.replace_all_moves([flood])
+    target_id = str(target.instance_id)
+
+    def attack():
+        hp_before = target.current_hp
+        assert use_queued_technique(battle, flood).success
+        combat.next_turn()
+        flood.recharge()
+        return target.current_hp - hp_before
+
+    async def check():
+        client = BattleAssistantClient()
+        await client.stop_mcp_server()
+        try:
+            first_hp_change = attack()
+            first_snapshot = combat.get_battle_snapshot(user)
+            with pytest.raises(
+                ValueError, match="Unsupported battle assistant tool"
+            ):
+                await client.call_tool("list_tools", snapshot=first_snapshot)
+            assert not mcp_server_processes
+            log_args = {"target_id": target_id}
+            first = await asyncio.create_task(
+                client.call_tool(
+                    "get_battle_log", log_args, snapshot=first_snapshot
+                )
+            )
+            assert not first.is_error
+            assert first.structured_content["turn"] == first_snapshot["turn"]
+            first_events = first.structured_content["events"]
+            assert [
+                event["hp_change"]
+                for event in first_events
+                if event["event_type"] == "damage"
+            ] == [first_hp_change]
+            assert first_hp_change < 0
+            (server_process,) = mcp_server_processes
+            assert server_process.returncode is None
+
+            second_hp_change = attack()
+            snapshot = combat.get_battle_snapshot(user)
+            second = await client.call_tool(
+                "get_battle_log", log_args, snapshot=snapshot
+            )
+            assert not second.is_error
+            assert (
+                second.structured_content["turn"] == first_snapshot["turn"] + 1
+            )
+            new_events = second.structured_content["events"][
+                len(first_events) :
+            ]
+            (damage,) = (
+                event
+                for event in new_events
+                if event["event_type"] == "damage"
+            )
+            assert damage["target_id"] == target_id
+            assert damage["hp_change"] == second_hp_change < 0
+
+            matchup = await client.call_tool(
+                "get_type_matchup",
+                {"technique_slug": flood.slug, "target_id": target_id},
+                snapshot=snapshot,
+            )
+            expected = combat.get_type_matchup(flood, target, user=user)
+            assert not matchup.is_error
+            assert (
+                matchup.structured_content["reference_target_id"] == target_id
+            )
+            assert matchup.structured_content["type_matchup"] == {
+                **expected._asdict(),
+                "uses": ["damage_to_effect_targets"],
+            }
+
+            rejected = await client.call_tool(
+                "get_type_matchup",
+                {
+                    "technique_slug": flood.slug,
+                    "target_id": str(other.instance_id),
+                },
+                snapshot=snapshot,
+            )
+            assert rejected.is_error
+            assert (
+                "Invalid target for the selected technique"
+                in rejected.content[0].text
+            )
+            assert f"Use {target_id} as target_id." in rejected.content[0].text
+            assert mcp_server_processes == [server_process]
+        finally:
+            await client.stop_mcp_server()
+        assert server_process.returncode is not None
+        await client.stop_mcp_server()
+        assert mcp_server_processes == [server_process]
+
+    asyncio.run(asyncio.wait_for(check(), timeout=30))
+
+
+def test_battle_assistant_game_client_cleans_up_failed_handshake(
+    monkeypatch, mcp_server_processes
+):
+    from mcp.client import client as mcp_client
+
+    class HandshakeError(Exception):
+        pass
+
+    async def fail_handshake(session):
+        raise HandshakeError("MCP handshake failed")
+
+    async def check():
+        client = BattleAssistantClient()
+        with monkeypatch.context() as patch:
+            patch.setattr(mcp_client, "negotiate_auto", fail_handshake)
+            with pytest.raises(Exception) as failure:
+                await client.start_mcp_server()
+        assert isinstance(
+            failure.value, HandshakeError
+        ) or failure.group_contains(HandshakeError)
+        (failed_process,) = mcp_server_processes
+        assert failed_process.returncode is not None
+        await client.stop_mcp_server()
+
+        try:
+            await client.start_mcp_server()
+            assert len(mcp_server_processes) == 2
+            assert mcp_server_processes[-1].returncode is None
+        finally:
+            await client.stop_mcp_server()
+        assert mcp_server_processes[-1].returncode is not None
+
+    asyncio.run(asyncio.wait_for(check(), timeout=30))
+
+
+def test_battle_assistant_questions_stdio(
+    battle, mcp_server_processes, monkeypatch
+):
+    session, combat, user, target = battle
+    combat.left_player.is_player = True
+    combat.set_players(list(combat.players), session=session)
+    combat.set_battle_format(True)
+    other = Monster.spawn_base("rockitten", 10)
+    combat.right_player.monsters.append(other)
+    combat.field_monsters.add_monster(combat.right_player, other)
+    assert other.name == target.name
+    user.types.set_types(["fire"])
+    target.types.set_types(["fire"])
+    target.current_hp = other.current_hp = 100
+    flood = Technique.create("flood")
+    user.moves.replace_all_moves([flood])
+    monkeypatch.setattr(session.time, "hemisphere", "northern")
+    monkeypatch.setattr(
+        session.time, "get_current_time", lambda: datetime(2026, 7, 15)
+    )
+    assert use_queued_technique(battle, flood).success
+    hp_lost = 100 - target.current_hp
+    combat.next_turn()
+    flood.recharge()
+    target_id = str(target.instance_id)
+    actor_id = str(user.instance_id)
+    damage_question = "지난 턴에 내가 저 상대에게 준 피해는?"
+    matchup_question = "이 기술은 저 상대에게 얼마나 효과적이야?"
+
+    class Model:
+        async def select_tool(self, question, context, tools):
+            assert set(context) == {
+                "turn",
+                "actor_id",
+                "selected_technique_slug",
+                "selected_target_id",
+                "targets",
+                "public_participant_ids",
+                "reference_target_ids",
+            }
+            assert context["actor_id"] == actor_id
+            assert context["selected_target_id"] == target_id
+            assert context["selected_technique_slug"] == flood.slug
+            assert context["reference_target_ids"] == [target_id]
+            assert {row["id"] for row in context["targets"]} == {
+                actor_id,
+                target_id,
+                str(other.instance_id),
+            }
+            assert set(tools) == {"get_battle_log", "get_type_matchup"}
+            if question == damage_question:
+                previous_turn = context["turn"] - 1
+                return {
+                    "name": "get_battle_log",
+                    "arguments": {
+                        "start_turn": previous_turn,
+                        "end_turn": previous_turn,
+                        "actor_id": context["actor_id"],
+                        "target_id": context["selected_target_id"],
+                    },
+                }
+            assert question == matchup_question
+            return {
+                "name": "get_type_matchup",
+                "arguments": {
+                    "technique_slug": context["selected_technique_slug"],
+                    "target_id": context["selected_target_id"],
+                },
+            }
+
+        async def answer(self, question, context, tool_call, result):
+            if question == damage_question:
+                assert tool_call == {
+                    "name": "get_battle_log",
+                    "arguments": {
+                        "start_turn": combat.turn - 1,
+                        "end_turn": combat.turn - 1,
+                        "actor_id": actor_id,
+                        "target_id": target_id,
+                    },
+                }
+                (damage,) = (
+                    event
+                    for event in result["events"]
+                    if event["event_type"] == "damage"
+                )
+                assert damage["actor_id"] == actor_id
+                assert damage["target_id"] == target_id
+                assert damage["turn"] == combat.turn - 1
+                return f"지난 턴에 {abs(damage['hp_change'])} 피해를 줬어요."
+            assert tool_call["arguments"]["technique_slug"] == flood.slug
+            assert result["reference_target_id"] == target_id
+            assert result["environment"]["applies"] is True
+            type_multiplier = result["type_matchup"]["multiplier"]
+            environment_multiplier = result["environment"]["multiplier"]
+            return (
+                f"속성 상성은 {type_multiplier}배, "
+                f"현재 환경 보정은 {environment_multiplier}배예요."
+            )
+
+    async def check():
+        client = BattleAssistantClient()
+        model = Model()
+        try:
+
+            async def ask(question, adapter=model):
+                return await client.ask_battle_question(
+                    question,
+                    snapshot=combat.get_battle_snapshot(user),
+                    selected_technique_slug=flood.slug,
+                    selected_target_id=target_id,
+                    model=adapter,
+                )
+
+            damage = await ask(damage_question)
+            assert damage.status == "ok"
+            assert hp_lost > 0
+            assert damage.answer == f"지난 턴에 {hp_lost} 피해를 줬어요."
+            (server_process,) = mcp_server_processes
+
+            class CancellingModel(Model):
+                async def answer(self, *args):
+                    client.cancel_pending_request()
+                    return await super().answer(*args)
+
+            cancelled = await ask(damage_question, CancellingModel())
+            assert cancelled.status == "cancelled"
+            assert server_process.returncode is None
+            matchup = await ask(matchup_question)
+            assert matchup.status == "ok"
+            expected = combat.get_type_matchup(flood, target, user=user)
+            assert expected.multiplier == 2.0
+            assert matchup.answer == (
+                f"속성 상성은 {expected.multiplier}배, 현재 환경 보정은 1.1배예요."
+            )
+            assert damage.request_id != matchup.request_id
+            assert mcp_server_processes == [server_process]
+            assert server_process.returncode is None
+        finally:
+            await client.stop_mcp_server()
+        assert server_process.returncode is not None
+
+    asyncio.run(asyncio.wait_for(check(), timeout=35))
 
 
 def test_hit_records_damage_before_result(battle):
