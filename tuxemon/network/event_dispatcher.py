@@ -68,7 +68,13 @@ def handle_client_disconnected(
         logger.warning("Missing cuuid in CLIENT_DISCONNECTED event")
         return
 
-    self.client.registry.pop(cuuid, None)
+    entry = self.client.registry.pop(cuuid, None)
+    # team10: also take the player's sprite off the map (the per-frame
+    # team10: clear_npcs() that used to do it removed the local player too)
+    sprite = entry.get("sprite") if entry else None  # team10
+    if sprite is not None:  # team10
+        self.game.npc_manager.remove_npc(sprite.slug)  # team10
+        self.game.npc_manager.remove_npc_off_map(sprite.slug)  # team10
     logger.info(f"Client {cuuid} disconnected.")
 
 

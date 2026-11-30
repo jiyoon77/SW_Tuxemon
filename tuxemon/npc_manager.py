@@ -237,8 +237,10 @@ class NPCManager:
     def add_clients_to_map(
         self, registry: dict[str, Any], current_map: str
     ) -> None:
-        self.clear_npcs()
-
+        # team10: was self.clear_npcs() here. This runs every frame while
+        # team10: connected, and clearing dropped every non-persistent NPC
+        # team10: on the map, the local player too (it vanished and could
+        # team10: not move). Only the other players' sprites are moved below.
         for client in registry.values():
             if "sprite" not in client:
                 continue
