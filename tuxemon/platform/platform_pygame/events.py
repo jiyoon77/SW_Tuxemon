@@ -60,6 +60,7 @@ class PygameEventQueueHandler(EventQueueHandler):
         self._battle_menu_input = False
         self._text_input_active = False
         self._composition = _Composition.IDLE
+        self._awaiting_composition_text = False
         self._text_enter_down = False
         self._restore_windows_events: Callable[[], int] | None = None
 
@@ -85,6 +86,7 @@ class PygameEventQueueHandler(EventQueueHandler):
             pg.key.stop_text_input()
             self._text_input_active = False
             self._composition = _Composition.IDLE
+            self._awaiting_composition_text = False
             self._text_enter_down = False
             if self._restore_windows_events is not None:
                 self._restore_windows_events()
@@ -155,12 +157,23 @@ class PygameEventQueueHandler(EventQueueHandler):
                     elif self._composition is _Composition.EDITING:
                         # The Enter that committed this text may arrive in a later frame.
                         self._composition = _Composition.AWAITING_ENTER_RELEASE
+                        self._awaiting_composition_text = editing
                         composition_ended = True
                     elif (
                         self._composition is _Composition.ENTER_DURING_EDITING
                     ):
                         self._composition = _Composition.IDLE
                         composition_ended = True
+                    elif (
+                        self._composition
+                        is _Composition.AWAITING_ENTER_RELEASE
+                        and not editing
+                        and pg_event.text
+                    ):
+                        # Empty TEXTEDITING can arrive before the committed text.
+                        if not self._awaiting_composition_text:
+                            self._composition = _Composition.IDLE
+                        self._awaiting_composition_text = False
                     button = (
                         events.TEXT_EDITING if editing else events.TEXT_INPUT
                     )

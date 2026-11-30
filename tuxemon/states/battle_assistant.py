@@ -75,7 +75,7 @@ class BattleAssistantState(State):
             monster.name, True, combat.font_color
         )
         screen = client.context.rect
-        self.rect = Rect(0, 0, screen.width * 7 // 8, screen.height * 3 // 4)
+        self.rect = Rect(0, 0, screen.width * 7 // 8, screen.height * 7 // 8)
         self.rect.center = screen.center
         self.window = GraphicBox(
             self.rect,

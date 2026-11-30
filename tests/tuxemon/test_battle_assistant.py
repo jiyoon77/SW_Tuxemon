@@ -1191,6 +1191,7 @@ def test_long_answer_can_be_read_to_the_end(
     submission_id = uuid4()
     request_stub.submit_question.return_value = submission_id
     assistant = open_question(combat, "상성을 알려 줘.")
+    assert assistant._lines_per_page >= 3
     tap_key(combat, pygame.K_RETURN)
     answer = "물" * 300 + "\n마지막 줄"
     deliver_ui_result(
@@ -1345,6 +1346,44 @@ def test_ime_confirmation_across_frames(combat, double_battle, order):
     tap_key(combat, pygame.K_RETURN)
     assistant.submit_question.assert_called_once_with(
         "한", None, str(first.instance_id)
+    )
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [pytest.param("?", id="punctuation"), pytest.param(" ", id="space")],
+)
+@pytest.mark.parametrize(
+    "commit_in_next_frame",
+    [
+        pytest.param(False, id="same-frame"),
+        pytest.param(True, id="next-frame"),
+    ],
+)
+def test_ime_submit_after_punctuation_or_space(
+    combat, double_battle, suffix, commit_in_next_frame
+):
+    _, first, _ = double_battle
+    assert not dispatch_keyboard(combat, pygame.K_h, "h")
+    assistant = combat.client.current_state
+    assistant.submit_question = Mock()
+    tap_key(combat, pygame.K_UP)
+    post_text("얼마")
+    post_text("야", editing=True)
+    assert not dispatch_keyboard(combat)
+
+    post_text("", editing=True)
+    if commit_in_next_frame:
+        assert not dispatch_keyboard(combat)
+    post_text("야")
+    post_text(suffix)
+    assert not dispatch_keyboard(combat)
+    assert assistant.question == "얼마야" + suffix
+    assistant.submit_question.assert_not_called()
+
+    tap_key(combat, pygame.K_RETURN)
+    assistant.submit_question.assert_called_once_with(
+        ("얼마야" + suffix).strip(), None, str(first.instance_id)
     )
 
 
