@@ -28,8 +28,11 @@ includes:
 
 # Files and folders to copy into the build directory
 # These paths are relative to the project root
+# A [source, target] pair copies to another place in the build directory.
+# mods goes next to the frozen tuxemon package (lib/tuxemon) because the
+# game imports it as a package from the same root.
 include_files:
-  - mods
+  - [mods, lib/mods]
   - LICENSE
 
 # cx_Freeze base for GUI apps on Windows
