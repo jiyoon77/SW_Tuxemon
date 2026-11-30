@@ -103,6 +103,60 @@ def test_away_client_that_pings_again_is_back():
     assert registry.registry["c"]["is_away"] is False
 
 
+# --- connected players lost their own character (npc_manager.add_clients_to_map) -----
+
+
+def test_connected_player_keeps_own_character():
+    from tuxemon.npc_manager import NPCManager
+
+    manager = NPCManager()
+    me = SimpleNamespace(slug="npc_red", persistence=False, remove_collision=lambda: None)
+    other = SimpleNamespace(slug="remote_x", persistence=False, remove_collision=lambda: None)
+    manager.add_npc(me)
+    registry = {"x": {"sprite": other, "map_name": "a.tmx"}}
+    for _ in range(3):  # it runs every frame
+        manager.add_clients_to_map(registry, "a.tmx")
+    assert manager.get_npc("npc_red") is me  # used to be removed
+    assert manager.get_npc("remote_x") is other
+    registry["x"]["map_name"] = "b.tmx"
+    manager.add_clients_to_map(registry, "a.tmx")
+    assert manager.get_npc("remote_x") is None
+    assert manager.get_npc_off_map("remote_x") is other
+
+
+def test_player_who_leaves_is_taken_off_the_map():
+    from tuxemon.network.event_dispatcher import handle_client_disconnected
+    from tuxemon.npc_manager import NPCManager
+
+    manager = NPCManager()
+    other = SimpleNamespace(slug="remote_x", persistence=False, remove_collision=lambda: None)
+    manager.add_npc(other)
+    dispatcher = SimpleNamespace(
+        client=SimpleNamespace(registry={"x": {"sprite": other}}),
+        game=SimpleNamespace(npc_manager=manager),
+    )
+    handle_client_disconnected(dispatcher, EventData(type=EventType.CLIENT_DISCONNECTED, event_number=1, cuuid="x"))
+    assert manager.get_npc("remote_x") is None
+    assert "x" not in dispatcher.client.registry
+
+
+# --- Browse Available Servers: picking a server did nothing ---------------------------
+
+
+def test_picking_a_listed_server_joins_it(monkeypatch):
+    import tuxemon.states.multiplayer as mp
+
+    joined, removed, dialogs = [], [], []
+    monkeypatch.setattr(mp, "open_dialog", lambda client, text: dialogs.append(text))
+    menu = object.__new__(mp.MultiplayerSelect)
+    menu.network = SimpleNamespace(client=SimpleNamespace(connect_to_host=lambda ip, port: joined.append((ip, port))))
+    menu.client = SimpleNamespace(remove_state_by_name=removed.append)
+    mp.MultiplayerSelect.join(menu, "127.0.0.1", 40081)
+    assert joined == [("127.0.0.1", 40081)]
+    assert removed == ["MultiplayerSelect", "MultiplayerMenu"]
+    assert dialogs
+
+
 # --- the host never joined its own server ---------------------------------------------
 
 

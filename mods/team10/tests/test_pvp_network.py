@@ -75,6 +75,10 @@ def test_two_games_find_each_other_and_finish_a_battle():
     texts = host_end["results"] + guest_end["results"]
     assert len(texts) == 2
     assert sum("이겼습니다" in t or "won" in t.lower() for t in texts) == 1
+    # both players are back in the world with their own character on the map
+    for end in (host_end, guest_end):
+        assert end["on_map"], end
+        assert end["top"][0] == "WorldState", end
 
 
 @pytest.mark.slow

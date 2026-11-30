@@ -84,6 +84,8 @@ def main() -> None:
             time.sleep(1 / 120)
 
     run(1)
+    # the real game puts the player on the map by teleporting there
+    client.npc_manager.place_npc_on_map(player, MAP, 3, 3)
     network = client.network_manager
     network.server.server_port = port
     menu = client.push_state("MultiplayerMenu")
@@ -124,7 +126,14 @@ def main() -> None:
             emit(quit=True, trail=trail)
             os._exit(0)
     run(1)
-    emit(battle=seen_battle, trail=trail, results=results)
+    emit(
+        battle=seen_battle,
+        trail=trail,
+        results=results,
+        on_map=client.npc_manager.get_npc(player.slug) is player,
+        can_move=not client.get_state_by_name("WorldState").is_blocked() if hasattr(client.get_state_by_name("WorldState"), "is_blocked") else None,
+        top=[state.name for state in client.active_states][:2],
+    )
     os._exit(0)
 
 
