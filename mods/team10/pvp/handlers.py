@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import random
+import time
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -11,6 +12,10 @@ from mods.team10.pvp import protocol as p
 from mods.team10.pvp.session import PvpSession, new_battle_id
 
 logger = logging.getLogger(__name__)
+
+# A request (sent, or accepted and waiting for PVP_START) that gets no
+# answer in this time is dropped.
+REQUEST_TIMEOUT_SECONDS = 30.0
 
 
 class PvpUI(Protocol):
@@ -41,14 +46,21 @@ class PvpController:
         my_name: Callable[[], str],
         my_party: Callable[[], list[dict[str, Any]]],
         seed_source: Callable[[], int] | None = None,
+        in_battle: Callable[[], bool] | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.net = net  # TuxemonClient: registry, event_counter, send_event
         self.ui = ui
         self.my_name = my_name
         self.my_party = my_party
         self.seed_source = seed_source or (lambda: random.SystemRandom().randrange(1, 2**31))
+        # True while any battle screen is open: a PvP battle can't share the
+        # combat session with a battle that is already running.
+        self.in_battle = in_battle or (lambda: False)
+        self.clock = clock or time.monotonic
         self.outgoing: dict[str, str] = {}  # battle_id -> cuuid we asked
         self.incoming: dict[str, str] = {}  # battle_id -> cuuid we accepted, waiting for PVP_START
+        self._sent_at: dict[str, float] = {}  # battle_id -> when it went into outgoing/incoming
         self.session: PvpSession | None = None
         self.listener: BattleListener | None = None
 
@@ -56,7 +68,24 @@ class PvpController:
 
     @property
     def busy(self) -> bool:
+        self._expire_requests()
         return bool(self.session or self.outgoing or self.incoming)
+
+    def _expire_requests(self) -> None:
+        """Drop requests nobody answered, so they don't block new ones (and saving)."""
+        now = self.clock()
+        for table in (self.outgoing, self.incoming):
+            for battle_id, cuuid in list(table.items()):
+                if now - self._sent_at.get(battle_id, now) < REQUEST_TIMEOUT_SECONDS:
+                    continue
+                logger.info(f"PvP request {battle_id} with {cuuid} timed out")
+                del table[battle_id]
+                self._sent_at.pop(battle_id, None)
+                # if the other side answers later, it must not wait for us
+                self._send_cancel(cuuid, battle_id)
+
+    def _send_cancel(self, cuuid: str, battle_id: str) -> None:
+        self.send(cuuid, p.PVP_END, {"battle_id": battle_id, "reason": "cancel", "winner": ""})
 
     def name_of(self, cuuid: str) -> str:
         entry = self.net.registry.get(cuuid, {}) if self.net else {}
@@ -80,11 +109,15 @@ class PvpController:
     # --- outgoing ---------------------------------------------------------------
 
     def request_battle(self, cuuid: str) -> str | None:
+        if self.in_battle():
+            self.ui.show_message("pvp_in_battle")
+            return None
         if self.busy:
             self.ui.show_message("pvp_busy")
             return None
         battle_id = new_battle_id()
         self.outgoing[battle_id] = cuuid
+        self._sent_at[battle_id] = self.clock()
         self.ui.show_message("pvp_request_sent", name=self.name_of(cuuid))
         self.send(cuuid, p.PVP_REQUEST, {"battle_id": battle_id})
         return battle_id
@@ -92,14 +125,23 @@ class PvpController:
     def answer(self, battle_id: str, cuuid: str, accept: bool) -> None:
         payload: dict[str, Any] = {"battle_id": battle_id, "accept": accept}
         if accept:
-            party = self.my_party()
-            if not party:
-                accept = False
+            # The prompt may have waited: since it opened, a battle may have
+            # started or another request may have been accepted.
+            refuse = None
+            if self.in_battle():
+                refuse = "pvp_in_battle"
+            elif self.busy:
+                refuse = "pvp_busy"
+            party = self.my_party() if refuse is None else []
+            if refuse is None and not party:
+                refuse = "pvp_no_party"
+            if refuse is not None:
                 payload["accept"] = False
-                self.ui.show_message("pvp_no_party")
+                self.ui.show_message(refuse)
             else:
                 payload["party"] = party
                 self.incoming[battle_id] = cuuid
+                self._sent_at[battle_id] = self.clock()
         self.send(cuuid, p.PVP_ANSWER, payload)
 
     def send_action(self, kind: str, slug: str, target: int) -> dict[str, Any] | None:
@@ -147,7 +189,7 @@ class PvpController:
 
     def _on_request(self, sender: str, msg: dict[str, Any]) -> None:
         battle_id = msg["battle_id"]
-        if self.busy:
+        if self.busy or self.in_battle():
             logger.info(f"Auto-declining PvP request {battle_id} from {sender}: busy")
             self.send(sender, p.PVP_ANSWER, {"battle_id": battle_id, "accept": False})
             return
@@ -161,16 +203,25 @@ class PvpController:
         battle_id = msg["battle_id"]
         if self.outgoing.get(battle_id) != sender:
             logger.debug(f"Ignoring PVP_ANSWER for unknown battle {battle_id}")
+            if msg["accept"]:
+                # e.g. our request timed out: don't leave them waiting
+                self._send_cancel(sender, battle_id)
             return
         del self.outgoing[battle_id]
+        self._sent_at.pop(battle_id, None)
         if not msg["accept"]:
             self.ui.show_message("pvp_declined", name=self.name_of(sender))
+            return
+        if self.in_battle():
+            # we went into a battle while waiting for the answer
+            self.ui.show_message("pvp_in_battle")
+            self._send_cancel(sender, battle_id)
             return
 
         host_party = self.my_party()
         if not host_party:
             self.ui.show_message("pvp_no_party")
-            self.send(sender, p.PVP_END, {"battle_id": battle_id, "reason": "forfeit", "winner": self.name_of(sender)})
+            self._send_cancel(sender, battle_id)
             return
         start = {
             "battle_id": battle_id,
@@ -195,6 +246,13 @@ class PvpController:
             logger.debug(f"Ignoring PVP_START for unknown battle {battle_id}")
             return
         del self.incoming[battle_id]
+        self._sent_at.pop(battle_id, None)
+        if self.in_battle():
+            # we went into a battle after accepting; the host has already
+            # opened its battle screen, so tell it to close
+            self.ui.show_message("pvp_in_battle")
+            self._send_cancel(sender, battle_id)
+            return
         self.session = PvpSession(
             battle_id=battle_id,
             opponent_cuuid=sender,
@@ -231,7 +289,10 @@ class PvpController:
     def _on_end(self, sender: str, msg: dict[str, Any]) -> None:
         battle_id = msg["battle_id"]
         # an END can also cancel a request that never started
-        if self.incoming.pop(battle_id, None) is not None:
+        if self.incoming.get(battle_id) == sender:
+            del self.incoming[battle_id]
+            self._sent_at.pop(battle_id, None)
+            self.ui.show_message("pvp_start_failed")
             return
         if not self._from_opponent(sender, msg):
             return

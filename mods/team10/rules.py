@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 PVP_MENU_KEY = "pvp_menu"
 SAVE_MENU_KEY = "menu_save"
 PLAYER_JOINED_KEY = "pvp_player_joined"
+BATTLE_STATES = frozenset({"CombatState", "PvpCombatState"})
 _WRAPPED_FLAG = "_team10_pvp_wrapped"
 
 
@@ -120,6 +121,7 @@ class PvpStartupRule(StartupRule):
             ui=GameUI(self.client),
             my_name=my_name,
             my_party=my_party,
+            in_battle=self._in_battle,
         )
         setattr(self.client, CONTROLLER_ATTR, controller)
         install_network_handlers()
@@ -130,16 +132,19 @@ class PvpStartupRule(StartupRule):
         """
         Each WorldState has its own menu manager; add the PvP button to it.
 
-        WorldMenuManager.add_item() can't be used: _merge_persistent_items()
-        checks item_exists() against a list that includes the persistent
-        items themselves, so added items never show. Instead we wrap this
-        manager's build_current_menu_items() (no original file is changed).
+        This wraps the manager's build_current_menu_items() instead of using
+        WorldMenuManager.add_item(), to put the button just above EXIT and
+        to disable SAVE while a PvP request or battle is in progress.
         """
         try:
             world = self.client.get_state_by_name("WorldState")
         except ValueError:
             return
         add_pvp_menu_item(world.menu_manager, self._open_lobby, self._pvp_busy)
+
+    def _in_battle(self) -> bool:
+        """A battle screen (wild, trainer or PvP) is open."""
+        return bool(BATTLE_STATES & set(self.client.active_state_names))
 
     def _pvp_busy(self) -> bool:
         from mods.team10.pvp.game_ui import get_controller

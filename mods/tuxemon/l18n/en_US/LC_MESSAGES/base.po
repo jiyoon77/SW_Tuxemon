@@ -19349,3 +19349,6 @@ msgstr "Time's up! {name} uses {tech}."
 
 msgid "pvp_player_joined"
 msgstr "{name} joined. Log off the computer, then open the menu (ESC) and choose PvP Battle."
+
+msgid "pvp_in_battle"
+msgstr "You can't start a PvP battle during another battle."

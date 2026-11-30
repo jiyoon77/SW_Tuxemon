@@ -16244,3 +16244,6 @@ msgstr "시간 초과! {name}은(는) {tech}을(를) 사용합니다."
 
 msgid "pvp_player_joined"
 msgstr "{name}이(가) 접속했습니다. 컴퓨터에서 로그아웃한 뒤 ESC 메뉴에서 'PvP 대전'을 고르세요."
+
+msgid "pvp_in_battle"
+msgstr "다른 전투 중에는 PvP 대전을 할 수 없습니다."

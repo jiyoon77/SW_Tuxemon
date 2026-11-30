@@ -25,7 +25,8 @@ ALL_MESSAGES = frozenset(
 )
 
 ACTION_KINDS = frozenset({"tech", "item", "swap", "forfeit"})
-END_REASONS = frozenset({"win", "forfeit", "timeout", "disconnect"})
+# cancel: the battle could not start (e.g. the other player is in a battle)
+END_REASONS = frozenset({"win", "forfeit", "timeout", "disconnect", "cancel"})
 SIDES = frozenset({"host", "guest"})
 
 ROLE_HOST = "host"
@@ -105,6 +106,9 @@ def validate(interaction: str | None, payload: Any) -> dict[str, Any]:
     elif interaction == PVP_END:
         _require(payload, "reason", lambda v: v in END_REASONS, f"one of {sorted(END_REASONS)}")
         _require(payload, "winner", lambda v: isinstance(v, str), "a string")
+        # optional: "host" / "guest" / "" (draw); names can be the same
+        if "winner_side" in payload and payload["winner_side"] not in SIDES | {""}:
+            raise ProtocolError("field 'winner_side' must be host, guest or empty")
 
     return dict(payload)
 
