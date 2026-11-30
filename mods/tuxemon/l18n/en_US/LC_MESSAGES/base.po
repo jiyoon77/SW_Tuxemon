@@ -19346,3 +19346,6 @@ msgstr "Connecting to {address}..."
 
 msgid "pvp_time_up"
 msgstr "Time's up! {name} uses {tech}."
+
+msgid "pvp_player_joined"
+msgstr "{name} joined. Log off the computer, then open the menu (ESC) and choose PvP Battle."

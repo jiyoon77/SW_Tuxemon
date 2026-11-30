@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 PVP_MENU_KEY = "pvp_menu"
 SAVE_MENU_KEY = "menu_save"
+PLAYER_JOINED_KEY = "pvp_player_joined"
 _WRAPPED_FLAG = "_team10_pvp_wrapped"
 
 
@@ -33,6 +34,7 @@ def install_network_handlers() -> None:
     if getattr(original_interaction, _WRAPPED_FLAG, False):
         return
     original_disconnect = handlers.get(EventType.CLIENT_DISCONNECTED)
+    original_push_self = handlers.get(EventType.PUSH_SELF)
 
     def interaction(dispatcher: Any, event_data: Any) -> None:
         controller = get_controller(dispatcher.game)
@@ -48,9 +50,19 @@ def install_network_handlers() -> None:
         if controller and event_data.cuuid:
             controller.on_disconnect(event_data.cuuid)
 
+    def push_self(dispatcher: Any, event_data: Any) -> None:
+        """A player joined: tell this player how to start a PvP battle."""
+        is_new = event_data.cuuid not in dispatcher.client.registry
+        if original_push_self:
+            original_push_self(dispatcher, event_data)
+        controller = get_controller(dispatcher.game)
+        if is_new and controller and event_data.cuuid in dispatcher.client.registry:
+            controller.ui.show_message(PLAYER_JOINED_KEY, name=controller.name_of(event_data.cuuid))
+
     setattr(interaction, _WRAPPED_FLAG, True)
     handlers[EventType.CLIENT_INTERACTION] = interaction
     handlers[EventType.CLIENT_DISCONNECTED] = disconnected
+    handlers[EventType.PUSH_SELF] = push_self
 
 
 def add_pvp_menu_item(menu_manager: Any, callback: Any, pvp_busy: Callable[[], bool] = lambda: False) -> None:

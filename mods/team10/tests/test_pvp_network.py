@@ -65,6 +65,9 @@ def test_two_games_find_each_other_and_finish_a_battle():
     assert "Traceback" not in out, out
     assert last(host, "players")["players"] == ["GUEST"]
     assert last(guest, "players")["players"] == ["HOST"]
+    # each side is told once how to start a battle
+    for lines in (host, guest):
+        assert [line["message"] for line in lines if "message" in line].count("pvp_player_joined") == 1
 
     host_end, guest_end = last(host, "battle"), last(guest, "battle")
     assert host_end["battle"] and guest_end["battle"]
@@ -83,7 +86,7 @@ def test_two_games_find_each_other_and_finish_a_battle():
 
 @pytest.mark.slow
 def test_guest_leaves_mid_battle_and_host_wins():
-    host, guest, out = battle(guest_quit=2)
+    host, guest, out = battle(guest_quit=1)
     assert "Traceback" not in out, out
     assert any(line.get("quit") for line in guest)
     alerts = [line["alert"] for line in host if "alert" in line]
@@ -92,7 +95,7 @@ def test_guest_leaves_mid_battle_and_host_wins():
 
 @pytest.mark.slow
 def test_host_leaves_mid_battle_and_guest_wins():
-    host, guest, out = battle(host_quit=2)
+    host, guest, out = battle(host_quit=1)
     assert "Traceback" not in out, out
     assert any(line.get("quit") for line in host)
     alerts = [line["alert"] for line in guest if "alert" in line]
