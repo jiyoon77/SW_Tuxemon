@@ -142,12 +142,12 @@ class PvpSession:
 
     # --- end of battle --------------------------------------------------------
 
-    def make_end(self, reason: str, winner: str) -> dict[str, Any]:
+    def make_end(self, reason: str, winner: str, winner_side: str | None = None) -> dict[str, Any]:
         self.finished = True
-        return protocol.validate(
-            protocol.PVP_END,
-            {"battle_id": self.battle_id, "reason": reason, "winner": winner},
-        )
+        end = {"battle_id": self.battle_id, "reason": reason, "winner": winner}
+        if winner_side is not None:
+            end["winner_side"] = winner_side
+        return protocol.validate(protocol.PVP_END, end)
 
     def on_disconnect(self, cuuid: str) -> dict[str, Any] | None:
         """If the opponent left, the remaining player wins."""

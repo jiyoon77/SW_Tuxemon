@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from mods.team10.pvp import protocol as p
 from mods.team10.pvp.battle_rng import BattleRandom, deal_hit_chances, host_first
+from mods.team10.pvp.neutral_environment import NeutralEnvironment
 from mods.team10.pvp.game_ui import text
 from mods.team10.pvp.remote_ai import RemoteAIManager
 from tuxemon.combat.machine import CombatPhase
@@ -42,6 +43,9 @@ logger = logging.getLogger(__name__)
 
 FORFEIT_SLUGS = frozenset({"menu_forfeit", "menu_run"})
 END_PHASES = frozenset({CombatPhase.HAS_WINNER, CombatPhase.DRAW_MATCH, CombatPhase.RAN_AWAY})
+# After the host's PVP_END(win/forfeit), how long the guest may take to reach
+# the same end on its own before it ends the battle from the message.
+END_GRACE_SECONDS = 10.0
 SESSION_PATCHES = ("enqueue_action", "initialize_hit_chances", "check_decisions")
 
 
@@ -76,6 +80,14 @@ class PvpCombatState(CombatState):
         self._end_sent = False
         self._cleaned_up = False
         self.ended_by_message: dict[str, Any] | None = None
+        self._end_deadline: float | None = None
+
+        # Items used in the battle come back afterwards, like HP does: keep
+        # each bag's item list and quantities to restore in cleanup().
+        self._saved_bags = [
+            (npc.bag, list(npc.bag._items), [item.quantity for item in npc.bag._items])
+            for npc in (host_npc, guest_npc)
+        ]
 
         # Both sides fight with the copies from PVP_START.
         for side, npc in (("host", host_npc), ("guest", guest_npc)):
@@ -100,6 +112,9 @@ class PvpCombatState(CombatState):
 
         cs = client.combat_session
         self.battle_rng = BattleRandom(self.pvp.seed).install(cs)
+        # Weather and season come from each player's own game (date,
+        # hemisphere, weather roll), so the bonus would differ per screen.
+        self.neutral_environment = NeutralEnvironment().install()
         self._patch_combat_session(cs)
 
         super().__init__(client=client, context=context, **kwargs)
@@ -244,12 +259,30 @@ class PvpCombatState(CombatState):
         reason = end["reason"]
         if reason in ("win", "forfeit"):
             # Same actions, same turn: this client reaches that end on its
-            # own once the last PVP_SYNC is applied.
+            # own once the last PVP_SYNC is applied. If the two sides got out
+            # of step it may never get there, so end it anyway after a while.
+            self._end_deadline = self.now() + END_GRACE_SECONDS
             return
-        key = "pvp_opponent_left" if reason == "disconnect" else "pvp_timeout"
-        self.alert(text(key, name=self.pvp.opponent_name))
+        keys = {"disconnect": "pvp_opponent_left", "cancel": "pvp_start_failed"}
+        self._close_with(text(keys.get(reason, "pvp_timeout"), name=self.pvp.opponent_name))
+
+    def _close_with(self, message: str) -> None:
+        self.alert(message)
         self.phase = CombatPhase.END_COMBAT
         self.transition_phase(CombatPhase.END_COMBAT)
+
+    def _end_from_message(self) -> None:
+        """The host's PVP_END said the battle is over but we did not get there."""
+        end = self.ended_by_message or {}
+        side = end.get("winner_side")
+        if side is None:  # older message: only the name
+            side = self.pvp.my_side if end.get("winner") == self.pvp.my_name else self.pvp.opponent_side
+        if side == "":
+            key = "pvp_draw"
+        else:
+            key = "pvp_you_won" if side == self.pvp.my_side else "pvp_you_lost"
+        logger.warning(f"PvP battle {self.pvp.battle_id}: ending from the host's PVP_END ({end.get('reason')})")
+        self._close_with(text(key, name=self.pvp.opponent_name))
 
     # --- turn flow ---------------------------------------------------------------------
 
@@ -265,6 +298,17 @@ class PvpCombatState(CombatState):
         if not self._cleaned_up and self.ended_by_message is None and self._server_lost():
             logger.info(f"PvP battle {self.pvp.battle_id}: connection to the server lost")
             self.controller.on_disconnect(self.pvp.opponent_cuuid)
+            return
+        deadline = getattr(self, "_end_deadline", None)
+        if (
+            deadline is not None
+            and self.now() >= deadline
+            and not self._cleaned_up
+            and self.phase not in END_PHASES
+            and self.phase != CombatPhase.END_COMBAT
+        ):
+            self._end_deadline = None
+            self._end_from_message()
             return
         if self.phase == CombatPhase.DECISION:
             if self.ai_manager.is_waiting:
@@ -345,9 +389,15 @@ class PvpCombatState(CombatState):
 
     def _send_end(self, phase: CombatPhase) -> None:
         remaining = list(self.combat_session.remaining_players)
-        winner = remaining[0].name if phase != CombatPhase.DRAW_MATCH and remaining else ""
+        winner_npc = remaining[0] if phase != CombatPhase.DRAW_MATCH and remaining else None
+        winner = winner_npc.name if winner_npc is not None else ""
+        # by side too: both players can have the same name
+        if winner_npc is None:
+            winner_side = ""
+        else:
+            winner_side = "host" if winner_npc is self.host_npc else "guest"
         reason = "forfeit" if phase == CombatPhase.RAN_AWAY else "win"
-        self.controller.send_end(self.pvp.make_end(reason, str(winner)))
+        self.controller.send_end(self.pvp.make_end(reason, str(winner), winner_side))
         self._end_sent = True
 
     def _on_monster_needed(self, player: NPC, ask: bool = False) -> None:
@@ -387,6 +437,13 @@ class PvpCombatState(CombatState):
         cs = self.client.combat_session
         self._unpatch_combat_session(cs)
         self.battle_rng.uninstall()
+        neutral = getattr(self, "neutral_environment", None)
+        if neutral is not None:
+            neutral.uninstall()
+        for bag, items, quantities in getattr(self, "_saved_bags", []):
+            bag._items = items
+            for item, quantity in zip(items, quantities):
+                item.stock.quantity = quantity  # exact value, infinite (-1) too
         for npc, monsters in self._saved_parties:
             npc.party._monsters = monsters
             for mon in monsters:
