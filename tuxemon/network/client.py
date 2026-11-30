@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, TypedDict
 
 import pygame as pg
 
+from tuxemon.db import Direction  # team10
+from tuxemon.entity.entity import EntityState  # team10
 from tuxemon.entity.npc import NPC
 from tuxemon.network.event_dispatcher import EventDispatcher
 from tuxemon.network.networking import EventData, update_client
@@ -236,6 +238,21 @@ class InputEventTranslator:
         return key_map.get(key)
 
 
+def player_char_dict(player: NPC) -> dict[str, Any]:  # team10
+    """
+    team10: the character fields CharData.from_dict() needs. They used to be
+    read from player.__dict__, but tile_pos and facing are properties, so the
+    defaults were sent ("down" is not a Direction name) and joining crashed.
+    """
+    mover = getattr(player, "mover", None)  # team10
+    return {  # team10
+        "tile_pos": list(player.tile_pos),  # team10
+        "name": player.name,  # team10
+        "facing": Direction(player.facing).name,  # team10: also accepts "down"
+        "running": getattr(mover, "state", None) == EntityState.RUNNING,  # team10
+    }  # team10
+
+
 class PlayerSyncManager:
     """
     Handles synchronization of the local player's state with the server.
@@ -260,14 +277,9 @@ class PlayerSyncManager:
 
     def populate_player(self, event_type: str = "PUSH_SELF") -> None:
         """Sends client character to the server."""
-        player_data = local_session.player.__dict__
         map_name = self.game.get_map_name()
 
-        char_dict = {
-            "tile_pos": player_data.get("tile_pos", [0, 0]),
-            "name": player_data.get("name", "Unnamed Player"),
-            "facing": player_data.get("facing", "down"),
-        }
+        char_dict = player_char_dict(local_session.player)  # team10: read the real player fields
 
         self._send_event(
             event_type,
@@ -280,10 +292,9 @@ class PlayerSyncManager:
         self, direction: str, event_type: str = "CLIENT_MAP_UPDATE"
     ) -> None:
         """Sends client's current map and location to the server."""
-        pd = local_session.player.__dict__
         map_name = self.game.get_map_name()
 
-        char_dict = {"tile_pos": pd["tile_pos"]}
+        char_dict = player_char_dict(local_session.player)  # team10: was __dict__["tile_pos"] (KeyError)
 
         self._send_event(
             event_type,
@@ -354,18 +365,15 @@ class InteractionManager:
                 cuuid = client_id
                 break
 
-        pd = local_session.player.__dict__
-
         event_data = {
             "type": event_type,
             "event_number": next(self.client.event_counter),
             "interaction": interaction,
             "target": cuuid,
             "response": response,
-            "char_dict": {
-                "monsters": pd.get("monsters", []),
-                "inventory": pd.get("inventory", []),
-            },
+            # team10: was {"monsters", "inventory"} from __dict__ (always
+            # empty, and CharData.from_dict() needs tile_pos/name/facing)
+            "char_dict": player_char_dict(local_session.player),  # team10
         }
 
         self.client.send_event(EventData.from_dict(event_data).to_dict())
@@ -402,7 +410,11 @@ class ConnectionManager:
         """
         Attempts to connect to the selected multiplayer server immediately.
         """
-        if self.client.game.network_manager.is_host():
+        network = self.client.game.network_manager
+        # team10: the host joins its own server like everyone else, otherwise
+        # team10: it never learns about other players and they can't reach it.
+        own_server = network.server is not None and ip == "127.0.0.1" and port == network.server.server_port  # team10
+        if network.is_host() and not own_server:  # team10
             logger.info("Skipping client connection: running as host.")
             return
 

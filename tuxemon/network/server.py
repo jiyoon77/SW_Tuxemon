@@ -322,18 +322,23 @@ class EventRouter:
         self.handlers[event_type.value] = handler
 
     def route_event(self, cuuid: str, event_data: EventData) -> None:
-        if cuuid not in self.registry:
+        event_key = event_data.type.value  # use string key consistently
+        # team10: PUSH_SELF is how a new client registers, so it can't be
+        # team10: required to be registered already (nobody ever joined).
+        if cuuid not in self.registry and event_key != EventType.PUSH_SELF.value:  # team10
             logger.warning(f"CUUID {cuuid} not found in registry.")
             return
 
-        event_key = event_data.type.value  # use string key consistently
-        event_list = self.registry[cuuid].setdefault("event_list", {})
-        last_event_number = event_list.get(event_key, -1)
+        # team10: the client's keep-alive PING carries no event number, so it
+        # team10: is never a duplicate; only numbered events are de-duplicated.
+        if cuuid in self.registry and event_key != EventType.PING.value:  # team10
+            event_list = self.registry[cuuid].setdefault("event_list", {})
+            last_event_number = event_list.get(event_key, -1)
 
-        if event_data.event_number <= last_event_number:
-            return
+            if event_data.event_number <= last_event_number:
+                return
 
-        event_list[event_key] = event_data.event_number
+            event_list[event_key] = event_data.event_number
 
         handler = self.handlers.get(event_key)
         if handler:
@@ -415,11 +420,16 @@ class ClientRegistry:
         for cuuid, data in self.registry.items():
             last_ping = data.get("ping_timestamp", now)
             # If they are currently disconnected (no active socket)
+            # team10: total_seconds(), not .seconds: a ping handled after
+            # team10: `now` was taken makes the difference negative, and
+            # team10: .seconds of a negative timedelta is ~86399.
             if data.get("is_away", False):
-                if (now - last_ping).seconds > self.grace_period:
+                if (now - last_ping).total_seconds() > self.grace_period:  # team10
                     to_permanently_remove.append(cuuid)
+                elif (now - last_ping).total_seconds() <= self.timeout:  # team10
+                    data["is_away"] = False  # team10: it pinged again, so it is back
             # Normal heartbeat check for active clients
-            elif (now - last_ping).seconds > self.timeout:
+            elif (now - last_ping).total_seconds() > self.timeout:  # team10
                 data["is_away"] = True
 
         return to_permanently_remove

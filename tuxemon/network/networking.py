@@ -131,7 +131,7 @@ class EventData:
     def from_dict(data: dict[str, Any]) -> EventData:
         return EventData(
             type=EventType[data["type"]],
-            event_number=data["event_number"],
+            event_number=data.get("event_number", 0),  # team10: PING has none
             cuuid=data.get("cuuid"),
             interaction=data.get("interaction"),
             map_name=data.get("map_name"),
@@ -175,12 +175,11 @@ def populate_client(
     tile_pos_x, tile_pos_y = char_data.tile_pos
 
     # Create the NPC sprite based on the provided information
-    game.event_engine.execute_action(
-        "create_npc", [char_name, tile_pos_x, tile_pos_y]
-    )
-    char = local_session.client.get_npc(char_name)
-    if char is None:
-        raise RuntimeError(f"Failed to create or retrieve NPC for {char_name}")
+    # team10: was create_npc with the player's name as the NPC slug, which
+    # team10: is not in the NPC database ("NPC <name> not found" crash).
+    char = _create_remote_player(  # team10
+        game, cuuid, char_name, tile_pos_x, tile_pos_y, event_data.map_name  # team10
+    )  # team10
 
     char.is_player = True
     char._last_tile_pos = char.tile_pos
@@ -191,6 +190,35 @@ def populate_client(
     registry[cuuid]["map_name"] = event_data.map_name
 
     return char
+
+
+def _create_remote_player(  # team10
+    game: BaseClient, cuuid: str, name: str, x: int, y: int, map_name: str
+) -> NPC:
+    """
+    team10: another player's character: the default player look under a
+    slug of its own (remote_<cuuid>), with the player's name on it.
+    """
+    from tuxemon.database.runtime import db
+    from tuxemon.db import NpcModel
+    from tuxemon.entity.appearance import RuntimeAppearance
+    from tuxemon.entity.npc import NPC
+    from tuxemon.event.actions.create_npc import load_party
+    from tuxemon.platform.const.sizes import PLAYER_NPC
+
+    slug = f"remote_{cuuid}"
+    npcs = game.npc_manager
+    existing = npcs.get_npc(slug) or npcs.get_npc_off_map(slug)
+    if existing is not None:
+        return existing
+
+    npc = NPC(slug, NpcModel.lookup(PLAYER_NPC, db), local_session)
+    npc.template = load_party(PLAYER_NPC).template
+    npc.appearance_manager.state = RuntimeAppearance.from_template(npc.template)
+    npc.sprite_controller.update_appearance(npc.appearance_manager.state)
+    npcs.place_npc_on_map(npc, map_name, x, y)
+    npc.name = name
+    return npc
 
 
 def update_client(
