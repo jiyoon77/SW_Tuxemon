@@ -16,6 +16,9 @@ packages:
   - websockets
   - natsort
   - tuxemon
+  # Battle assistant (the "mcp" extra in pyproject.toml)
+  - mcp
+  - httpx2
 
 # Packages that should NOT be included
 excludes:
@@ -28,9 +31,22 @@ includes:
 
 # Files and folders to copy into the build directory
 # These paths are relative to the project root
+# A [source, target] pair copies to another place in the build directory.
+# mods goes next to the frozen tuxemon package (lib/tuxemon) because the
+# game imports it as a package from the same root.
 include_files:
-  - mods
+  - [mods, lib/mods]
   - LICENSE
 
 # cx_Freeze base for GUI apps on Windows
 base: Win32GUI
+
+# Extra executables built next to the main one.
+# The battle assistant talks to its MCP server over stdio and normally starts
+# it with "python -m tuxemon.combat.assistant_server". A frozen build has no
+# Python interpreter, so the server gets its own console executable.
+# (target_name must match _FROZEN_SERVER_NAME in tuxemon/combat/assistant_client.py)
+extra_executables:
+  - script: tuxemon/combat/assistant_server.py
+    target_name: tuxemon_assistant_server
+    base: console

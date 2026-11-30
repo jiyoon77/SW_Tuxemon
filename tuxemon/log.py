@@ -2,10 +2,15 @@
 # Copyright (c) 2014-2026 William Edwards <shadowapex@gmail.com>, Benjamin Bean <superman2k5@gmail.com>
 import logging
 import subprocess
+import sys
 
 
 def get_git_hash() -> str:
     """Gets the current Git hash."""
+    if getattr(sys, "frozen", False):
+        # A frozen build is not a checkout. Running git from the windowed
+        # executable would also open a console window at every start.
+        return "N/A"
     try:
         githash = (
             subprocess.check_output(["git", "describe", "--always"])
