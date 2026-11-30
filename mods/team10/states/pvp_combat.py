@@ -56,10 +56,13 @@ class PvpCombatState(CombatState):
         host_npc: NPC,
         guest_npc: NPC,
         parties: dict[str, list[Monster]],
+        temporary_environment: bool = False,
         **kwargs: Any,
     ) -> None:
         assert controller.session is not None
         self.controller = controller
+        # True: start_pvp_battle() loaded a default background; drop it at the end.
+        self.temporary_environment = temporary_environment
         self.pvp = controller.session
         self.host_npc = host_npc
         self.guest_npc = guest_npc
@@ -80,6 +83,12 @@ class PvpCombatState(CombatState):
             npc.party._monsters = parties[side]
             for mon in parties[side]:
                 mon.set_owner(npc)
+
+        # The network marks other players' characters is_player=True, which
+        # would make combat treat the opponent as a human at this keyboard
+        # (no RemoteAIManager turn, so the battle waits forever).
+        self._saved_remote_is_player = self.remote_npc.is_player
+        self.remote_npc.is_player = False
 
         # Let the local player forfeit (the menu shows it only if the enemy
         # allows it). Use a copy: the combat model may be shared by NPCs.
@@ -244,7 +253,19 @@ class PvpCombatState(CombatState):
 
     # --- turn flow ---------------------------------------------------------------------
 
+    def _server_lost(self) -> bool:
+        """True when our own connection to the server is gone (e.g. the host quit)."""
+        connection = getattr(getattr(self.controller, "net", None), "client", None)
+        is_connected = getattr(connection, "is_connected", None)
+        return callable(is_connected) and not is_connected()
+
     def update_combat_phase(self) -> None:
+        # Nobody is left to send CLIENT_DISCONNECTED when the server itself
+        # goes away, so treat a lost connection as the opponent leaving.
+        if not self._cleaned_up and self.ended_by_message is None and self._server_lost():
+            logger.info(f"PvP battle {self.pvp.battle_id}: connection to the server lost")
+            self.controller.on_disconnect(self.pvp.opponent_cuuid)
+            return
         if self.phase == CombatPhase.DECISION:
             if self.ai_manager.is_waiting:
                 self.ai_manager.try_enqueue()
@@ -373,5 +394,10 @@ class PvpCombatState(CombatState):
         saved_combat = getattr(self, "_saved_remote_combat", None)
         if saved_combat is not None:
             self.remote_npc.combat = saved_combat
+        saved_is_player = getattr(self, "_saved_remote_is_player", None)
+        if saved_is_player is not None:
+            self.remote_npc.is_player = saved_is_player
+        if getattr(self, "temporary_environment", False):
+            self.client.environment_manager.unload_environment()
         self.controller.finish()
         logger.info(f"PvP battle {self.pvp.battle_id} finished")

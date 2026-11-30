@@ -10,6 +10,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Battle background used when the current map has not set one.
+DEFAULT_ENVIRONMENT = "interior"
+
 
 def abort(client: Any, controller: PvpController, reason_key: str) -> None:
     from mods.team10.pvp.game_ui import GameUI
@@ -44,10 +47,17 @@ def start_pvp_battle(client: Any, controller: PvpController, start: dict[str, An
         logger.error("PvP start failed: player or opponent NPC missing")
         abort(client, controller, "pvp_start_failed")
         return
-    if client.environment_manager.get_active_environment() is None:
-        logger.error("PvP start failed: no combat environment on this map")
-        abort(client, controller, "pvp_start_failed")
-        return
+    # Maps set the battle background with set_environment; many indoor maps
+    # (the starting bedroom too) never do. The environment is only graphics
+    # and music, so use a default one for this battle and drop it afterwards.
+    environment = client.environment_manager
+    temporary_environment = False
+    if environment.get_active_environment() is None:
+        temporary_environment = environment.load_environment(DEFAULT_ENVIRONMENT)
+        if not temporary_environment:
+            logger.error("PvP start failed: no combat environment on this map")
+            abort(client, controller, "pvp_start_failed")
+            return
 
     host_npc, guest_npc = (local, remote) if session.is_host else (remote, local)
     parties = {
@@ -71,4 +81,5 @@ def start_pvp_battle(client: Any, controller: PvpController, start: dict[str, An
         host_npc=host_npc,
         guest_npc=guest_npc,
         parties=parties,
+        temporary_environment=temporary_environment,
     )
