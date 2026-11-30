@@ -16,6 +16,53 @@ def pygame_init():
     pygame.quit()
 
 
+@pytest.fixture
+def mcp_server_processes(monkeypatch):
+    pytest.importorskip("mcp")
+    from mcp.client import stdio
+
+    processes = []
+    spawn = stdio._create_platform_compatible_process
+
+    async def track_process(*args, **kwargs):
+        process = await spawn(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(
+        stdio, "_create_platform_compatible_process", track_process
+    )
+    return processes
+
+
+@pytest.fixture(scope="module")
+def battle_assets():
+    from tuxemon.core.asset import init_assets
+    from tuxemon.database.runtime import db
+    from tuxemon.element import Element, ElementTypesHandler
+    from tuxemon.shape import Shape
+    from tuxemon.taste import Taste
+
+    with pytest.MonkeyPatch.context() as patch:
+        for table in (
+            "element",
+            "shape",
+            "taste",
+            "technique",
+            "monster",
+            "item",
+            "status",
+        ):
+            patch.setitem(db.database, table, {})
+            db.load(table)
+        patch.setattr(Element, "_elements", {})
+        patch.setattr(ElementTypesHandler, "_multiplier_cache", {})
+        patch.setattr(Shape, "_shapes", {})
+        patch.setattr(Taste, "_tastes", {})
+        init_assets()
+        yield
+
+
 @pytest.hookimpl(tryfirst=True, hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     """Enhance test reports with better error messages."""

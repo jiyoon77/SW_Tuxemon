@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0
 # Copyright (c) 2014-2026 William Edwards <shadowapex@gmail.com>, Benjamin Bean <superman2k5@gmail.com>
-from collections.abc import Iterable
+from abc import ABC
+from collections.abc import Callable, Iterable
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -254,21 +256,30 @@ def test_load_directory_initializes_manager(tmp_path):
 
 
 def test_get_classes_respects_interface(manager):
-    class Base:
+    class Base(ABC):
         pass
 
     class Child(Base):
         pass
 
-    module = MagicMock()
-    module.Child = Child
+    class Unrelated:
+        pass
+
+    module = ModuleType("test_plugins")
     module.Base = Base
+    module.Child = Child
+    module.MenuGameObj = Callable[[], None]
+    module.Unrelated = Unrelated
 
-    classes = manager._scan_classes(module, Base)
-    names = [name for name, _ in classes]
-
-    assert "Base" in names
-    assert "Child" in names
+    assert manager._scan_classes(module, Base) == [
+        ("Base", Base),
+        ("Child", Child),
+    ]
+    assert manager._scan_classes(module, PluginObject) == [
+        ("Base", Base),
+        ("Child", Child),
+        ("Unrelated", Unrelated),
+    ]
 
 
 def test_reload(manager):

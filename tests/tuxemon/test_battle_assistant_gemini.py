@@ -581,3 +581,51 @@ def test_gemini_http_is_cancelled_at_question_deadline(
         assert len(requests) == 1
 
     asyncio.run(check())
+
+
+@pytest.mark.usefixtures("mcp_stdio")
+def test_gemini_cancel_during_second_post_then_ask_again(gemini_http, ask):
+    async def check():
+        answering, interrupted = asyncio.Event(), asyncio.Event()
+
+        async def respond(body):
+            question = _question(body)["question"]
+            if len(body["contents"]) == 1:
+                return _reply(
+                    _model_content(
+                        _function_call("get_battle_log", LOG_ARGS, question)
+                    )
+                )
+            assert _tool_result(body)["id"] == question
+            if question == DAMAGE_QUESTION:
+                answering.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    interrupted.set()
+            return _reply(_model_content({"text": "다음 질문의 답변이에요."}))
+
+        requests = gemini_http(respond)
+        client = BattleAssistantClient()
+        model = GeminiBattleQuestionModel()
+        try:
+            first = asyncio.create_task(ask(client, model))
+            await answering.wait()
+            cancelled_id = client.cancel_pending_request()
+            followup = asyncio.create_task(ask(client, model, "다시 알려 줘."))
+
+            result = await first
+            assert (result.request_id, result.status) == (
+                cancelled_id,
+                "cancelled",
+            )
+            await interrupted.wait()
+            result = await followup
+            assert result.request_id != cancelled_id
+            assert result.status == "ok"
+            assert result.answer == "다음 질문의 답변이에요."
+            assert len(requests) == 4
+        finally:
+            await client.stop_mcp_server()
+
+    asyncio.run(asyncio.wait_for(check(), timeout=15))

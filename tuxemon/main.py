@@ -39,8 +39,11 @@ def main(
     if config.collision_map:
         configure_debug_options(client)
 
-    client.main()
-    pygame.quit()
+    try:
+        client.main()
+    finally:
+        client.close_battle_assistant_requests()
+        pygame.quit()
 
 
 def headless(config: TuxemonConfig, context: DisplayContext) -> None:

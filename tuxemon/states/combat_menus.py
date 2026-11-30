@@ -9,11 +9,13 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pygame import SRCALPHA
+from pygame.font import Font
 from pygame.rect import Rect
 from pygame.surface import Surface
 from pygame.transform import scale as pg_scale
 
 from tuxemon.combat.menu_visibility import MenuProfiles
+from tuxemon.constants.asset_loader import fetch_asset
 from tuxemon.db import EffectPhase, SpeedLabel, State
 from tuxemon.graphics import load_and_scale, load_image
 from tuxemon.item.filter import ItemFilter
@@ -21,6 +23,7 @@ from tuxemon.locale.locale import T
 from tuxemon.menu.interface import MenuItem
 from tuxemon.menu.menu import Menu, PopUpMenu
 from tuxemon.monster.monster import Monster
+from tuxemon.platform.const import events
 from tuxemon.sprite import Sprite
 from tuxemon.states.item_menu import ItemMenuState
 from tuxemon.states.monster_menu import MonsterMenuState
@@ -33,6 +36,7 @@ if TYPE_CHECKING:
     from tuxemon.base_client import BaseClient
     from tuxemon.entity.npc import NPC
     from tuxemon.item.item import Item
+    from tuxemon.platform.events import PlayerInput
     from tuxemon.session import Session
     from tuxemon.states.combat_state import CombatState
 
@@ -91,6 +95,47 @@ class MainCombatMenuState(PopUpMenu[MenuGameObj]):
         self.text_sprites: dict[str, Sprite] = {}
         self.range_icon_sprite: Sprite | None = None
         self.speed_icon_sprite: Sprite | None = None
+        hint_font = Font(
+            fetch_asset("font", "NanumGothic-Bold.ttf"), self.scale_int(8)
+        )
+        self.assistant_hint = hint_font.render(
+            "H 전투 보조", True, self.font_color, self.background_color
+        )
+        screen = self.client.context.rect
+        self.assistant_hint_rect = self.assistant_hint.get_rect(
+            midtop=(screen.centerx, screen.top + self.scale_int(4))
+        )
+
+    def draw(self, surface: Surface) -> None:
+        super().draw(surface)
+        if (
+            self.client.current_state is self
+            and self.combat.can_open_assistant()
+        ):
+            surface.blit(self.assistant_hint, self.assistant_hint_rect)
+
+    def process_event(self, event: PlayerInput) -> PlayerInput | None:
+        if (
+            self.client.current_state is self
+            and event.button == events.UNICODE
+            and event.value in ("h", "H")
+        ):
+            if event.pressed:
+                self.open_battle_assistant()
+            return None
+        return super().process_event(event)
+
+    def open_battle_assistant(self) -> bool:
+        """Open the question window above this ally's action menu."""
+        if (
+            self.client.current_state is not self
+            or not self.combat.can_open_assistant()
+        ):
+            return False
+        self.client.push_state(
+            "BattleAssistantState", combat=self.combat, monster=self.monster
+        )
+        return True
 
     def _clear_tech_overlay(self) -> None:
         """Remove technique icons/text from the overlay."""

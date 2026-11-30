@@ -6,8 +6,10 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from sys import executable
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -16,44 +18,17 @@ from tuxemon import formula
 from tuxemon.combat.assistant_client import BattleAssistantClient
 from tuxemon.combat.battle_snapshot import SNAPSHOT_META_KEY
 from tuxemon.combat.session import CombatSession
-from tuxemon.core.asset import init_assets
 from tuxemon.core.core_effect import TechEffectResult
-from tuxemon.database.runtime import db
 from tuxemon.db import Modifier
-from tuxemon.element import Element, ElementTypesHandler
 from tuxemon.entity.npc import NPC
 from tuxemon.event.actions.modify_money import ModifyMoneyAction
 from tuxemon.item.item import Item
 from tuxemon.money.controller import MoneyController
 from tuxemon.monster.monster import Monster
 from tuxemon.session import Session
-from tuxemon.shape import Shape
 from tuxemon.states.combat_state import CombatPhase, CombatState
 from tuxemon.status.status import Status
-from tuxemon.taste import Taste
 from tuxemon.technique.technique import Technique
-
-
-@pytest.fixture(scope="module")
-def battle_assets():
-    with pytest.MonkeyPatch.context() as patch:
-        for table in (
-            "element",
-            "shape",
-            "taste",
-            "technique",
-            "monster",
-            "item",
-            "status",
-        ):
-            patch.setitem(db.database, table, {})
-            db.load(table)
-        patch.setattr(Element, "_elements", {})
-        patch.setattr(ElementTypesHandler, "_multiplier_cache", {})
-        patch.setattr(Shape, "_shapes", {})
-        patch.setattr(Taste, "_tastes", {})
-        init_assets()
-        yield
 
 
 @pytest.fixture
@@ -115,25 +90,6 @@ async def query_matchup(call, move, target):
         "get_type_matchup",
         {"technique_slug": move.slug, "target_id": str(target.instance_id)},
     )
-
-
-@pytest.fixture
-def mcp_server_processes(monkeypatch):
-    pytest.importorskip("mcp")
-    from mcp.client import stdio
-
-    processes = []
-    spawn = stdio._create_platform_compatible_process
-
-    async def track_process(*args, **kwargs):
-        process = await spawn(*args, **kwargs)
-        processes.append(process)
-        return process
-
-    monkeypatch.setattr(
-        stdio, "_create_platform_compatible_process", track_process
-    )
-    return processes
 
 
 def test_battle_assistant_game_client_stdio(battle, mcp_server_processes):
@@ -277,6 +233,99 @@ def test_battle_assistant_game_client_cleans_up_failed_handshake(
         assert mcp_server_processes[-1].returncode is not None
 
     asyncio.run(asyncio.wait_for(check(), timeout=30))
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        pytest.param("initialize", id="handshake"),
+        pytest.param("tools/call", id="tool-query"),
+    ],
+)
+def test_battle_assistant_cancel_during_mcp_then_ask_again(
+    stage, battle, monkeypatch, mcp_server_processes
+):
+    import mcp
+
+    _, combat, user, target = battle
+    combat.left_player.is_player = True
+    snapshot = combat.get_battle_snapshot(user)
+    combat.next_turn()
+    followup_snapshot = combat.get_battle_snapshot(user)
+    model = SimpleNamespace(
+        select_tool=AsyncMock(
+            return_value={"name": "get_battle_log", "arguments": {}}
+        ),
+        answer=AsyncMock(
+            side_effect=lambda question, context, tool, result: (
+                f"조회 턴 {result['turn']}"
+            )
+        ),
+    )
+    sdk_client = mcp.Client
+    test_server = Path(__file__).with_name("assistant_stdio_server.py")
+
+    async def check():
+        received = asyncio.Event()
+
+        async def on_server_message(params):
+            if params.data == stage:
+                received.set()
+
+        def connect_test_server(server, **kwargs):
+            stage_to_hold = "" if mcp_server_processes else stage
+            server = server.model_copy(
+                update={"args": [str(test_server), stage_to_hold]}
+            )
+            return sdk_client(
+                server, logging_callback=on_server_message, **kwargs
+            )
+
+        monkeypatch.setattr(mcp, "Client", connect_test_server)
+        client = BattleAssistantClient()
+        ask = partial(
+            client.ask_battle_question,
+            selected_technique_slug=None,
+            selected_target_id=str(target.instance_id),
+            model=model,
+        )
+        try:
+            if stage == "tools/call":
+                await client.start_mcp_server()
+            first = asyncio.create_task(ask("첫 조회", snapshot=snapshot))
+            await asyncio.wait_for(received.wait(), timeout=10)
+            (first_process,) = mcp_server_processes
+            assert first_process.returncode is None and not first.done()
+            cancelled_id = client.cancel_pending_request()
+            assert cancelled_id is not None
+            followup = asyncio.create_task(
+                ask("다음 조회", snapshot=followup_snapshot)
+            )
+
+            result = await first
+            assert (result.request_id, result.status) == (
+                cancelled_id,
+                "cancelled",
+            )
+            result = await followup
+            assert result.request_id != cancelled_id
+            assert (result.status, result.answer) == (
+                "empty_log",
+                f"조회 턴 {followup_snapshot['turn']}",
+            )
+            model.answer.assert_awaited_once()
+            assert model.answer.await_args.args[0] == "다음 조회"
+            if stage == "initialize":
+                assert len(mcp_server_processes) == 2
+                assert first_process.returncode is not None
+            else:
+                assert mcp_server_processes == [first_process]
+            assert mcp_server_processes[-1].returncode is None
+        finally:
+            await client.stop_mcp_server()
+        assert all(p.returncode is not None for p in mcp_server_processes)
+
+    asyncio.run(asyncio.wait_for(check(), timeout=25))
 
 
 def test_battle_assistant_questions_stdio(
