@@ -2,6 +2,7 @@
 # Copyright (c) 2014-2026 William Edwards <shadowapex@gmail.com>, Benjamin Bean <superman2k5@gmail.com>
 """Behaviour the frozen Windows build (cx_Freeze) depends on."""
 
+import importlib.util
 import sys
 from pathlib import Path
 from unittest.mock import Mock
@@ -86,3 +87,25 @@ def test_frozen_build_does_not_run_git(monkeypatch):
 
     assert log.get_git_hash() == "N/A"
     check_output.assert_not_called()
+
+
+def load_build_check():
+    path = LIBDIR.parent / "buildconfig" / "check_frozen_build.py"
+    spec = importlib.util.spec_from_file_location("check_frozen_build", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_build_check_reports_modules_missing_from_the_build(tmp_path):
+    effects = tmp_path / "tuxemon" / "core" / "effects"
+    effects.mkdir(parents=True)
+    (tmp_path / "tuxemon" / "main.py").touch()
+    (effects / "damage.py").touch()
+    lib = tmp_path / "lib"
+    (lib / "tuxemon").mkdir(parents=True)
+    (lib / "tuxemon" / "main.pyc").touch()
+
+    missing = load_build_check().missing_modules(tmp_path, lib)
+
+    assert missing == [Path("tuxemon") / "core" / "effects" / "damage.py"]
