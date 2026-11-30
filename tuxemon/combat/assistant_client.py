@@ -8,6 +8,7 @@ import sys
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict, cast
 from uuid import UUID, uuid4
 
@@ -23,6 +24,22 @@ if TYPE_CHECKING:
 
 _QUESTION_TIMEOUT_SECONDS = 30
 _MAX_QUESTION_LENGTH = 500
+# Name of the server executable in the frozen Windows build
+# (see extra_executables in buildconfig/build_config.yaml).
+_FROZEN_SERVER_NAME = "tuxemon_assistant_server"
+
+
+def _server_command() -> tuple[str, list[str]]:
+    """Return the command and arguments that start the MCP server."""
+    if getattr(sys, "frozen", False):
+        # A frozen build has no Python interpreter to run "-m" with:
+        # sys.executable is the game itself. The server is built as its own
+        # executable next to it.
+        game = Path(sys.executable)
+        server = game.with_name(_FROZEN_SERVER_NAME + game.suffix)
+        return str(server), []
+    return sys.executable, ["-m", "tuxemon.combat.assistant_server"]
+
 
 BattleToolName = Literal["get_battle_log", "get_type_matchup"]
 _ModelErrorStatus = Literal[
@@ -391,10 +408,8 @@ class BattleAssistantClient:
             from mcp import Client
             from mcp.client.stdio import StdioServerParameters
 
-            server = StdioServerParameters(
-                command=sys.executable,
-                args=["-m", "tuxemon.combat.assistant_server"],
-            )
+            command, args = _server_command()
+            server = StdioServerParameters(command=command, args=args)
             # The SDK's task groups must be entered and exited by one task.
             async with Client(server, read_timeout_seconds=10) as client:
                 started.set_result(client)

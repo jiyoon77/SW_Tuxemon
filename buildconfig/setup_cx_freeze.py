@@ -47,19 +47,31 @@ if __name__ == "__main__":
         "include_files": config["include_files"],
     }
 
+    executables = [
+        Executable(
+            config["executable"],  # run_tuxemon.py
+            base=config["base"],
+            icon=config["icon"],
+            # No target_name → cx_Freeze outputs run_tuxemon.exe
+        )
+    ]
+    # Helper programs the game starts as separate processes
+    for extra in config.get("extra_executables", []):
+        executables.append(
+            Executable(
+                extra["script"],
+                base=extra.get("base", "console"),
+                target_name=extra["target_name"],
+                icon=config["icon"],
+            )
+        )
+
     setup(
         name=config["name"],
         version=config["version"],
         description=config["description"],
         options={"build_exe": build_exe_options},
-        executables=[
-            Executable(
-                config["executable"],  # run_tuxemon.py
-                base=config["base"],
-                icon=config["icon"],
-                # No target_name → cx_Freeze outputs run_tuxemon.exe
-            )
-        ],
+        executables=executables,
     )
 
     logger.info("Build completed successfully.")

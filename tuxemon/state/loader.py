@@ -15,6 +15,20 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The frozen Windows build ships compiled modules only (.pyc, no .py).
+MODULE_SUFFIXES = (".py", ".pyc")
+
+
+def module_names(folder: Path, skip: str) -> list[str]:
+    """Names of the Python modules directly inside ``folder``."""
+    return sorted(
+        {
+            f.stem
+            for f in folder.iterdir()
+            if f.is_file() and f.suffix in MODULE_SUFFIXES and f.stem != skip
+        }
+    )
+
 
 class StateLoader:
     """
@@ -63,11 +77,7 @@ class StateLoader:
 
         if state_folder.is_dir():
             plugin_folders.append(state_folder)
-            core_includes = [
-                f.stem
-                for f in state_folder.glob("*.py")
-                if f.is_file() and f.stem != "State"
-            ]
+            core_includes = module_names(state_folder, skip="State")
         else:
             logger.warning(
                 f"State discovery path does not exist: {state_folder}"
@@ -80,10 +90,9 @@ class StateLoader:
         )
 
         mod_includes = [
-            f.stem
+            name
             for folder in mod_state_folders
-            for f in folder.glob("*.py")
-            if f.is_file() and f.stem != "__init__"
+            for name in module_names(folder, skip="__init__")
         ]
 
         core_pm = self._build_plugin_manager(
