@@ -11,11 +11,13 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
+STAGGER_SECONDS = 5
 
 
 def free_port() -> int:
@@ -47,6 +49,9 @@ def finish(proc: subprocess.Popen[str]) -> tuple[list[dict], str]:
 def battle(host_quit: int = 0, guest_quit: int = 0) -> tuple[list[dict], list[dict], str]:
     port = free_port()
     host = start("host", port, 90, host_quit)
+    # Every game recompiles the translations into ~/.tuxemon/cache at start;
+    # two starting at once can collide on Windows (PermissionError).
+    time.sleep(STAGGER_SECONDS)
     guest = start("guest", port, 90, guest_quit)
     guest_lines, guest_out = finish(guest)
     host_lines, host_out = finish(host)

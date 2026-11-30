@@ -97,7 +97,7 @@ def main() -> None:
         menu._join_address(f"127.0.0.1-{port}")
 
     controller = game_ui.get_controller(client)
-    run(15, until=lambda: bool(controller.players()))
+    run(30, until=lambda: bool(controller.players()))
     emit(players=[name for _, name in controller.players()])
     if role == "host" and controller.players():
         run(2)  # let the guest finish setting up
