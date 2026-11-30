@@ -67,6 +67,10 @@ if __name__ == "__main__":
         "includes": config["includes"]
         + all_modules(Path(tuxemon.__file__).resolve().parent),
         "include_files": config["include_files"],
+        # python312.dll and the executable need vcruntime140.dll. Ship it,
+        # or the game does not start on a computer without the Visual C++
+        # runtime installed.
+        "include_msvcr": True,
     }
 
     executables = [

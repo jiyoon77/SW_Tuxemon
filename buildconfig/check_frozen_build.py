@@ -33,6 +33,11 @@ def main() -> int:
     problems = [str(path) for path in missing_modules(root, lib)]
     if not (lib / "mods" / "tuxemon" / "mod.yaml").is_file():
         problems.append("lib/mods/tuxemon/mod.yaml")
+    # The executable and python3x.dll load the Visual C++ runtime first.
+    if builds[0].name.startswith("exe.win") and not any(
+        builds[0].rglob("vcruntime140.dll")
+    ):
+        problems.append("vcruntime140.dll (Visual C++ runtime)")
 
     for problem in problems:
         print(f"missing from the build: {problem}")
