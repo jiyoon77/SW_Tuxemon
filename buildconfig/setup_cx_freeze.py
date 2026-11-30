@@ -37,13 +37,35 @@ def load_config(config_file: str = "build_config.yaml"):
         sys.exit(1)
 
 
+def all_modules(package_dir: Path) -> list[str]:
+    """
+    Name every module below a package folder.
+
+    cx_Freeze only walks folders that have an __init__.py. Several tuxemon
+    folders have none (core, event/behaviors, ...) and the modules in them
+    are loaded as plugins at run time, so no import leads to them either.
+    Without this list the technique effects, core conditions and event
+    behaviors are left out of the build.
+    """
+    names = []
+    for path in sorted(package_dir.rglob("*.py")):
+        parts = path.relative_to(package_dir.parent).with_suffix("").parts
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        names.append(".".join(parts))
+    return names
+
+
 if __name__ == "__main__":
+    import tuxemon
+
     config = load_config()
 
     build_exe_options = {
         "packages": config["packages"],
         "excludes": config["excludes"],
-        "includes": config["includes"],
+        "includes": config["includes"]
+        + all_modules(Path(tuxemon.__file__).resolve().parent),
         "include_files": config["include_files"],
     }
 
