@@ -29,6 +29,12 @@ jobs:
           copy buildconfig/build_config.yaml build_config.yaml
           python setup_cx_freeze.py build
 
+      # Plugins (technique effects, event behaviors, ...) are found by scanning
+      # folders at run time. The game still starts when their modules are
+      # missing from the build, so check that every module is there.
+      - name: Check the frozen build
+        run: python buildconfig/check_frozen_build.py
+
       # Start the frozen game without a window and make sure it keeps running.
       # A startup error is written to tuxemon_error.log and then shown in a
       # message box, so the process stays alive: the log is what tells.

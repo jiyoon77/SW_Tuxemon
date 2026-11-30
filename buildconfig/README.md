@@ -17,6 +17,11 @@ it finds installed. From the project root, with Python 3.10 or newer:
     copy buildconfig\setup_cx_freeze.py setup_cx_freeze.py
     copy buildconfig\build_config.yaml build_config.yaml
     python setup_cx_freeze.py build
+    python buildconfig/check_frozen_build.py
+
+The last command checks that every tuxemon module is in the build. Plugin
+modules are found by scanning folders at run time, so the game starts even
+when some are missing, but their effects and behaviors do nothing.
 
 The game is written to `build\exe.win-amd64-3.x\`:
 
