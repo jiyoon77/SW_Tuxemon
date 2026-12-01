@@ -343,6 +343,9 @@ msgstr "날씨와 계절 덕분에 공격이 강해졌다!"
 msgid "combat_environment_weaken"
 msgstr "날씨와 계절 때문에 공격이 약해졌다..."
 
+msgid "dialog_skip_hint"
+msgstr "Esc: 건너뛰기"
+
 # MENU ##
 msgid "menu_select"
 msgstr "선택"

@@ -54,6 +54,10 @@ class EventEngine:
         self.name = "Event"
         self.current_map: AbstractMap | None = None
         self._suspended: bool = False
+        # team10: id of the event whose actions are running right now, and
+        # of the event whose remaining dialogs the player chose to skip.
+        self.current_event_id: int | None = None
+        self._skipped_dialog_event: int | None = None
 
         self.global_events: list[EventObject] = []
         self.triggered_global_events: set[int] = set()
@@ -76,6 +80,7 @@ class EventEngine:
         self.running_events = {}
         self.triggered_global_events = set()
         self._behavior_cache = {}
+        self._skipped_dialog_event = None  # team10
         self.set_current_map(new_map)
         # A suspension must never outlive a map change (e.g. the no-monster
         # blackout suspends the engine for the duration of the teleport fade).
@@ -287,9 +292,13 @@ class EventEngine:
             if not running_event.is_running():
                 continue
 
-            still_active = running_event.step(
-                self.session, self.action_manager, dt
-            )
+            self.current_event_id = event_id  # team10
+            try:
+                still_active = running_event.step(
+                    self.session, self.action_manager, dt
+                )
+            finally:
+                self.current_event_id = None  # team10
 
             # Critical: Stop if the action triggered a map change
             if current_map != self.current_map:
@@ -300,6 +309,35 @@ class EventEngine:
                 EventState.CANCELLED,
             ):
                 self.running_events.pop(event_id, None)
+                if event_id == self._skipped_dialog_event:  # team10
+                    self._skipped_dialog_event = None
+
+    # team10: dialog skip
+    def skip_dialogs(self, event_id: int) -> None:
+        """Skip the remaining dialogs of a running event."""
+        self._skipped_dialog_event = event_id
+
+    def stop_skipping_dialogs(self) -> None:
+        self._skipped_dialog_event = None
+
+    def dialog_skipped(self) -> bool:
+        """True when the event running right now has its dialogs skipped."""
+        return (
+            self.current_event_id is not None
+            and self.current_event_id == self._skipped_dialog_event
+        )
+
+    def next_action_type(self) -> str | None:
+        """Type of the action after the one the current event is running."""
+        if self.current_event_id is None:
+            return None
+        running = self.running_events.get(self.current_event_id)
+        if running is None:
+            return None
+        index = running.action_index + 1
+        if index >= len(running.actions):
+            return None
+        return running.actions[index].type
 
     def _get_behavior_expansion(
         self, event: EventObject
