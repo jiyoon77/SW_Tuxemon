@@ -109,3 +109,24 @@ def test_build_check_reports_modules_missing_from_the_build(tmp_path):
     missing = load_build_check().missing_modules(tmp_path, lib)
 
     assert missing == [Path("tuxemon") / "core" / "effects" / "damage.py"]
+
+
+def test_mod_imports_lists_modules_only_the_mods_use(tmp_path):
+    rules = tmp_path / "team10" / "rules.py"
+    rules.parent.mkdir()
+    rules.write_text(
+        "from __future__ import annotations\n"
+        "import uuid, code\n"
+        "from collections.abc import Callable\n"
+        "from tuxemon.session import Session\n"
+        "from mods.team10.pvp import handlers\n"
+        "from .states import pvp_lobby\n",
+        encoding="utf-8",
+    )
+    test = tmp_path / "team10" / "tests" / "test_pvp.py"
+    test.parent.mkdir()
+    test.write_text("import pytest\n", encoding="utf-8")
+
+    names = load_build_check().mod_imports(tmp_path)
+
+    assert names == ["code", "collections.abc", "uuid"]

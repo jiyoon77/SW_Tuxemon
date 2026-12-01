@@ -9,8 +9,37 @@ Run from the project root after the build:
     python buildconfig/check_frozen_build.py
 """
 
+import ast
 import sys
 from pathlib import Path
+
+
+def mod_imports(mods_dir: Path) -> list[str]:
+    """
+    Modules imported by the Python files in the mods folder.
+
+    The mods are copied as plain files (startup rules such as
+    mods.team10.rules, mod states and commands), so cx_Freeze never sees
+    their imports. A standard library module used only there would be
+    missing from the build. Tests are not shipped code and are skipped.
+    """
+    names: set[str] = set()
+    for path in sorted(mods_dir.rglob("*.py")):
+        if "tests" in path.relative_to(mods_dir).parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                names.add(node.module or "")
+    return sorted(
+        name
+        for name in names
+        if name
+        and name != "__future__"
+        and name.split(".")[0] not in ("mods", "tuxemon")
+    )
 
 
 def missing_modules(root: Path, lib: Path) -> list[Path]:

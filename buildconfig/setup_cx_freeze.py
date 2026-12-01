@@ -59,13 +59,19 @@ def all_modules(package_dir: Path) -> list[str]:
 if __name__ == "__main__":
     import tuxemon
 
+    # Run from the project root (the script is copied there to build).
+    ROOT = Path.cwd()
+    sys.path.insert(0, str(ROOT / "buildconfig"))
+    from check_frozen_build import mod_imports
+
     config = load_config()
 
     build_exe_options = {
         "packages": config["packages"],
         "excludes": config["excludes"],
         "includes": config["includes"]
-        + all_modules(Path(tuxemon.__file__).resolve().parent),
+        + all_modules(Path(tuxemon.__file__).resolve().parent)
+        + mod_imports(ROOT / "mods"),
         "include_files": config["include_files"],
         # python312.dll and the executable need vcruntime140.dll. Ship it,
         # or the game does not start on a computer without the Visual C++
