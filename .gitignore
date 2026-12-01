@@ -77,3 +77,8 @@ mods/tuxemon/maps/~$Map Helper.xlsx
 mods/tuxemon/db/encounter/~$JSON-o-matic for Encounters.ods
 /.mypy_cache/
 mods/tuxemon/maps/add_char_face.py
+
+# team10: API keys for the battle assistant are never committed
+llm_api_key.txt
+*.key
+secrets/
