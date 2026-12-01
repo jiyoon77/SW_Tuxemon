@@ -7,10 +7,12 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pygame import SRCALPHA
+from pygame.font import Font
 from pygame.rect import Rect
 from pygame.surface import Surface
 
 from tuxemon.graphics import load_and_scale
+from tuxemon.locale.locale import T
 from tuxemon.menu.controller import MenuState  # team10
 from tuxemon.menu.menu import PopUpMenu
 from tuxemon.platform.const import buttons
@@ -25,6 +27,9 @@ if TYPE_CHECKING:
     from tuxemon.sprite import Sprite
 
 logger = logging.getLogger(__name__)
+
+# team10: Esc on the keyboard (BACK) and B on a gamepad skip the conversation.
+SKIP_BUTTONS = (buttons.BACK, buttons.B)
 
 
 class DialogState(PopUpMenu[None]):
@@ -69,6 +74,11 @@ class DialogState(PopUpMenu[None]):
 
         self._elapsed_time: float = 0.0
         self._timer_active: bool = False
+        # team10: the map event that opened this dialog, if any. Skipping
+        # also skips the rest of that event's dialogs.
+        engine = getattr(client, "event_engine", None)
+        self._event_id: int | None = getattr(engine, "current_event_id", None)
+        self._skip_hint: Surface | None = None
 
         default_box_style: dict[str, Any] = {
             "bg_color": self.background_color,
@@ -141,6 +151,11 @@ class DialogState(PopUpMenu[None]):
         # early, and on_open() then erased the characters already drawn.
         if self.state_controller.state == MenuState.OPENING:  # team10
             return None  # team10
+        if (
+            event.pressed and event.button in SKIP_BUTTONS and self.can_skip()
+        ):  # team10
+            self.skip()
+            return None
         if event.pressed and event.button in self.advance_buttons:
             if not self.dialog.is_dialog_complete(self.dialog_box):
                 logger.debug("Fast-forwarding current dialog line")
@@ -155,6 +170,50 @@ class DialogState(PopUpMenu[None]):
                     self.next_text()
                     logger.debug("Dialog line complete, advancing to next")
         return None
+
+    # team10: dialog skip
+    def can_skip(self) -> bool:
+        """Only a dialog that closes itself, shown on top, can be skipped."""
+        return (
+            self.auto_close
+            and self.client.current_state is self
+            and self.state_controller.is_interactive()
+        )
+
+    def skip(self) -> None:
+        """Close now and skip the rest of the conversation it belongs to."""
+        if self._event_id is not None:
+            self.client.event_engine.skip_dialogs(self._event_id)
+        if not self.dialog.is_dialog_complete(self.dialog_box):
+            self.dialog.dump_remaining_text(self.dialog_box)
+        self.text_queue.clear()
+        self.close_dialog()
+
+    def draw(self, surface: Surface) -> None:
+        super().draw(surface)
+        if self._show_contents and self.can_skip():
+            self._draw_skip_hint(surface)
+
+    def _draw_skip_hint(self, surface: Surface) -> None:
+        """Small "Esc: skip" label just above the box (below it at the top)."""
+        if self._skip_hint is None:
+            size = max(8, int(getattr(self, "font_size", 16) * 0.55))
+            font = Font(self.font_filename, size)
+            text = font.render(
+                T.translate("dialog_skip_hint"), True, (255, 255, 255)
+            )
+            pad_x, pad_y = size // 2, size // 4
+            hint = Surface(
+                (text.get_width() + 2 * pad_x, text.get_height() + 2 * pad_y),
+                SRCALPHA,
+            )
+            hint.fill((0, 0, 0, 150))
+            hint.blit(text, (pad_x, pad_y))
+            self._skip_hint = hint
+        rect = self._skip_hint.get_rect(bottomright=self.rect.topright)
+        if rect.top < 0:
+            rect.topright = self.rect.bottomright
+        surface.blit(self._skip_hint, rect)
 
     def update(self, dt: float) -> None:
         """Update dialog text, avatar, and auto-close timer each frame."""

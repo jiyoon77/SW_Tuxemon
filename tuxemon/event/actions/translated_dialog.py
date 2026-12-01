@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 
 
 style_cache = DialogueStyleCache()
+# team10: a skipped conversation still shows the question before a choice.
+CHOICE_ACTIONS = frozenset(
+    {"translated_dialog_choice", "choice_item", "choice_monster", "choice_npc"}
+)
 
 
 @final
@@ -63,6 +67,14 @@ class TranslatedDialogAction(EventAction):
     style: str | None = None
 
     def start(self, session: Session) -> None:
+        engine = session.client.event_engine  # team10: dialog skip
+        if engine.dialog_skipped():
+            if engine.next_action_type() in CHOICE_ACTIONS:
+                engine.stop_skipping_dialogs()
+            else:
+                self.stop()
+                return
+
         key = TextFormatter(session, T).paginate_translation(
             self.raw_parameters
         )

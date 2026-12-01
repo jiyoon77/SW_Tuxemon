@@ -2,6 +2,7 @@
 # Copyright (c) 2014-2026 William Edwards <shadowapex@gmail.com>, Benjamin Bean <superman2k5@gmail.com>
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -22,7 +23,15 @@ logger = logging.getLogger(__name__)
 FALLBACK_LOCALE = "en_US"
 LOCALE_DIR = "l18n"
 LOCALE_CONFIG = CONFIG.locale
-ONE_WEEK = 7 * 24 * 60 * 60  # seconds
+
+
+def _file_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _source_hash_path(mo_path: Path) -> Path:
+    """Next to base.mo: base.mo.source, the hash of the .po it came from."""
+    return mo_path.with_name(mo_path.name + ".source")
 
 
 class TranslatorManager:
@@ -71,6 +80,7 @@ class TranslatorManager:
                 info, mo_path, recompile_translations
             ):
                 self.gettext_compiler.compile_gettext(info.path, mo_path)
+                self._write_source_hash(info.path, mo_path)  # team10
                 logger.info(f"Recompiled .mo for: {mo_path}")
 
         logger.info("Translation files compilation complete.")
@@ -78,36 +88,44 @@ class TranslatorManager:
     def _should_compile_translation(
         self, info: LocaleInfo, mo_path: Path, recompile_translations: bool
     ) -> bool:
-        try:
-            po_mtime = info.path.stat().st_mtime
-        except (FileNotFoundError, PermissionError) as e:
-            logger.warning(f"Skipping .po file due to error: {e}")
-            return False
-
-        try:
-            mo_mtime = mo_path.stat().st_mtime if mo_path.exists() else 0
-        except (FileNotFoundError, PermissionError) as e:
-            logger.warning(f".mo stat failed, assuming missing: {e}")
-            mo_mtime = 0
-
-        delta = po_mtime - mo_mtime
-
+        """
+        team10: compile when the .mo is missing or was built from a different
+        .po. The cache in the user folder is shared by every copy of the game
+        (source checkout, older or newer exe), so file times do not tell
+        whether it matches this copy's .po; a hash of the .po does.
+        """
         if recompile_translations:
             logger.debug(f"Forced recompilation for: {mo_path}")
             return True
-        elif not mo_path.exists():
+        if not mo_path.exists():
             logger.debug(f".mo file missing, compiling: {mo_path}")
             return True
-        elif po_mtime > mo_mtime and delta > ONE_WEEK:
+        try:
+            current = _file_hash(info.path)
+        except OSError as e:
+            logger.warning(f"Skipping .po file due to error: {e}")
+            return False
+        try:
+            built_from = _source_hash_path(mo_path).read_text(encoding="utf-8")
+        except OSError:
+            built_from = ""
+        if built_from.strip() != current:
             logger.info(
-                f"Recompiled .mo due to freshness gap ({delta:.2f}s): {mo_path}"
+                f".po changed since the last build, compiling: {mo_path}"
             )
             return True
-        else:
-            logger.debug(
-                f"No recompilation needed for: {mo_path} (delta: {delta:.2f}s)"
+        logger.debug(f"No recompilation needed for: {mo_path}")
+        return False
+
+    @staticmethod
+    def _write_source_hash(po_path: Path, mo_path: Path) -> None:
+        """Remember which .po the .mo was built from (team10)."""
+        try:
+            _source_hash_path(mo_path).write_text(
+                _file_hash(po_path), encoding="utf-8"
             )
-            return False
+        except OSError as e:
+            logger.warning(f"Could not record the .po hash for {mo_path}: {e}")
 
     def clean_stale_translations(self) -> None:
         """
@@ -132,6 +150,7 @@ class TranslatorManager:
             if not any(mo_file.samefile(p) for p in self._expected_mo_paths):
                 logger.info(f"Removing stale .mo: {mo_file}")
                 mo_file.unlink()
+                _source_hash_path(mo_file).unlink(missing_ok=True)  # team10
                 deleted_count += 1
 
         logger.info(

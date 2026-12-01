@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from httpx2 import AsyncClient, AsyncHTTPTransport, HTTPError
@@ -16,6 +18,24 @@ from tuxemon.combat.assistant_client import (
     BattleQuestionModelError,
     BattleToolCall,
 )
+
+API_KEY_ENV = "TUXEMON_LLM_API_KEY"
+# The Windows package may ship the key in this file next to the executable.
+# It is never committed (see .gitignore).
+API_KEY_FILE = "llm_api_key.txt"
+
+
+def load_api_key() -> str:
+    """The key from the environment, else from the file next to the exe."""
+    key = os.environ.get(API_KEY_ENV, "").strip()
+    if key or not getattr(sys, "frozen", False):
+        return key
+    try:
+        path = Path(sys.executable).resolve().parent / API_KEY_FILE
+        return path.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return ""
+
 
 MODEL_ID = "gemini-3.5-flash-lite"
 _URL = (
@@ -80,11 +100,12 @@ class GeminiBattleQuestionModel:
         *,
         mode: str,
     ) -> dict[str, Any]:
-        key = os.environ.get("TUXEMON_LLM_API_KEY", "").strip()
+        key = load_api_key()
         if not key:
             raise BattleQuestionModelError(
                 "model_key_missing",
-                "Gemini를 사용하려면 TUXEMON_LLM_API_KEY 환경변수를 설정해 주세요.",
+                "Gemini를 사용하려면 TUXEMON_LLM_API_KEY 환경변수나 "
+                "게임 폴더의 llm_api_key.txt를 설정해 주세요.",
             )
         payload = {
             "systemInstruction": {"parts": [{"text": _INSTRUCTIONS}]},
