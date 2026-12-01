@@ -10,12 +10,14 @@ from pygame_menu.locals import ALIGN_CENTER
 from tuxemon.locale.locale import T
 from tuxemon.menu.formatter import CurrencyFormatter, QuantityFormatter
 from tuxemon.menu.menu import PygameMenuState
-from tuxemon.platform.const import buttons
+from tuxemon.platform.const import buttons, intentions
 from tuxemon.platform.const.graphics import BG_MISSIONS
 
 if TYPE_CHECKING:
     from tuxemon.base_client import BaseClient
     from tuxemon.platform.events import PlayerInput
+
+CANCEL_BUTTONS = (buttons.B, buttons.BACK, intentions.MENU_CANCEL)
 
 
 class QuantityPickerState(PygameMenuState):
@@ -160,27 +162,25 @@ class QuantityPickerState(PygameMenuState):
 
     def _confirm(self) -> None:
         self.callback(self.current_value)
-        self.client.pop_state()
+        self._close()
+
+    def _close(self) -> None:
+        # Pop this picker, not whatever state is on top now.
+        if self in self.client.active_states:
+            self.client.pop_state(self)
 
     def process_event(self, event: PlayerInput) -> PlayerInput | None:
-        # RIGHT = increment
+        """
+        The picker is modal: no input reaches the menu under it. Esc arrives
+        as BACK; it used to fall through and close the shop menu below,
+        which then popped this picker and left the shop menu stuck open.
+        """
         if event.button == buttons.RIGHT and self.valid_press(event):
             self._increment()
-            return None
-
-        # LEFT = decrement
-        if event.button == buttons.LEFT and self.valid_press(event):
+        elif event.button == buttons.LEFT and self.valid_press(event):
             self._decrement()
-            return None
-
-        # A = confirm
-        if event.button == buttons.A and event.pressed:
+        elif event.button == buttons.A and event.pressed:
             self._confirm()
-            return None
-
-        # B = cancel
-        if event.button == buttons.B and event.pressed:
-            self.client.pop_state()
-            return None
-
-        return event
+        elif event.button in CANCEL_BUTTONS and event.pressed:
+            self._close()
+        return None
