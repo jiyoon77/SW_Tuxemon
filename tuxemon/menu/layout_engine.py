@@ -89,8 +89,10 @@ class MenuLayoutEngine:
         center = menu.rect.center
 
         rect1 = menu.menu_items.calc_bounding_rect()
-        rect2 = menu.menu_sprites.calc_bounding_rect()
-        rect1 = rect1.union(rect2)
+        try:  # team10: menu_sprites is empty when every item is disabled (cursor hidden)
+            rect1 = rect1.union(menu.menu_sprites.calc_bounding_rect())  # team10
+        except IndexError:  # team10: calc_bounding_rect() of an empty group
+            pass  # team10
 
         # TODO: remove hardcoded padding
         rect1.width += menu.client.context.scaling.scale_int(18)

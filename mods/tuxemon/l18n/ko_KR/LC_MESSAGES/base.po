@@ -16180,3 +16180,70 @@ msgstr "꽃 아주머니"
 # 08_FIX ##
 msgid "spyder_omnichannel_dempsey1"
 msgstr "이제 남자든 여자든 아이든 각자 알아서 살아남는 거야!\n 특히 아이들은 드래곤한테 맛있는 간식이 되겠지."
+
+# TEAM10 PVP ##
+msgid "pvp_menu"
+msgstr "PvP 대전"
+
+msgid "pvp_not_connected"
+msgstr "먼저 멀티플레이 게임을 열거나 참가하세요."
+
+msgid "pvp_no_players"
+msgstr "접속한 다른 플레이어가 없습니다."
+
+msgid "pvp_busy"
+msgstr "이미 진행 중인 PvP 대전이나 신청이 있습니다."
+
+msgid "pvp_no_party"
+msgstr "싸울 수 있는 턱시몬이 한 마리 이상 필요합니다."
+
+msgid "pvp_request_sent"
+msgstr "{name}에게 대전을 신청했습니다."
+
+msgid "pvp_request_received"
+msgstr "{name}이(가) 대전을 신청했습니다!"
+
+msgid "pvp_accept"
+msgstr "수락"
+
+msgid "pvp_decline"
+msgstr "거절"
+
+msgid "pvp_declined"
+msgstr "{name}이(가) 대전을 거절했습니다."
+
+msgid "pvp_start_failed"
+msgstr "PvP 대전을 시작할 수 없습니다."
+
+msgid "pvp_no_capture"
+msgstr "PvP 대전에서는 턱시몬을 포획할 수 없습니다."
+
+msgid "pvp_opponent_left"
+msgstr "{name}이(가) 대전에서 나갔습니다. 당신의 승리!"
+
+msgid "pvp_timeout"
+msgstr "{name}의 응답이 너무 늦어 대전이 끝났습니다."
+
+msgid "pvp_you_won"
+msgstr "{name}과(와)의 PvP 대전에서 이겼습니다!"
+
+msgid "pvp_you_lost"
+msgstr "{name}과(와)의 PvP 대전에서 졌습니다."
+
+msgid "pvp_draw"
+msgstr "PvP 대전이 무승부로 끝났습니다."
+
+msgid "multiplayer_bad_address"
+msgstr "192.168.0.5 (또는 192.168.0.5-40081) 형식으로 IP 주소를 입력하세요."
+
+msgid "multiplayer_joining"
+msgstr "{address}에 접속하는 중..."
+
+msgid "pvp_time_up"
+msgstr "시간 초과! {name}은(는) {tech}을(를) 사용합니다."
+
+msgid "pvp_player_joined"
+msgstr "{name}이(가) 접속했습니다. 컴퓨터에서 로그아웃한 뒤 ESC 메뉴에서 'PvP 대전'을 고르세요."
+
+msgid "pvp_in_battle"
+msgstr "다른 전투 중에는 PvP 대전을 할 수 없습니다."

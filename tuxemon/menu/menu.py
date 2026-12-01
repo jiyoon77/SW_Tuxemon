@@ -640,8 +640,10 @@ class Menu(Generic[T], State):
         """Resize the window border to fit the contents of the menu."""
         center = self.rect.center
         rect1 = self.menu_items.calc_bounding_rect()
-        rect2 = self.menu_sprites.calc_bounding_rect()
-        rect1 = rect1.union(rect2)
+        try:  # team10: menu_sprites is empty when every item is disabled (cursor hidden)
+            rect1 = rect1.union(self.menu_sprites.calc_bounding_rect())  # team10
+        except IndexError:  # team10: calc_bounding_rect() of an empty group
+            pass  # team10
 
         pad_x, pad_y = BORDER_PADDING
         rect1.width += self.client.context.scaling.scale_int(pad_x)

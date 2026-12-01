@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import websockets
 from websockets.asyncio.server import ServerConnection
+from websockets.protocol import State  # team10
 
 from tuxemon.network.networking import EventType
 
@@ -180,8 +181,11 @@ class WebsocketServerWrapper:
             cuuid = cuuid or str(uuid4())
             self._handle_disconnect(cuuid, reason=reason)
         finally:
-            closed = getattr(websocket, "closed", False)
-            if cuuid is not None and isinstance(closed, bool) and closed:
+            # team10: was getattr(websocket, "closed", False), but the
+            # team10: websockets asyncio connection has no "closed" (it has
+            # team10: "state"), so a client that left was never reported.
+            closed = getattr(websocket, "state", None) in (State.CLOSING, State.CLOSED)  # team10
+            if cuuid is not None and closed and self.client_registry.get(cuuid) is websocket:  # team10
                 self._handle_disconnect(cuuid, reason=reason)
 
     async def _listen_to_client(

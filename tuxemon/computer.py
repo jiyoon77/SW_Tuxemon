@@ -166,13 +166,11 @@ class PCMenuBuilder:
                 provider.get_menu_items(self.client, char, self.tag_list)
             )
 
-        # --- Multiplayer placeholder ---
+        # --- Multiplayer --- (team10: was a placeholder dialog)
         menu.append(
             (
                 "menu_multiplayer",
-                partial(
-                    open_dialog, self.client, [T.translate("not_implemented")]
-                ),
+                partial(self.client.push_state, "MultiplayerMenu"),  # team10: open MultiplayerMenu
             )
         )
 

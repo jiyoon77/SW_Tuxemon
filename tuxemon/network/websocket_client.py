@@ -220,9 +220,12 @@ class WebsocketClientWrapper:
                 send_task = asyncio.create_task(self._send_loop(websocket))
                 ping_task = asyncio.create_task(self._ping_loop(websocket))
 
+                # team10: was FIRST_EXCEPTION, but the loops end by returning
+                # team10: (break) when the server goes away, so the client
+                # team10: never noticed the connection was lost.
                 done, pending = await asyncio.wait(
                     {receive_task, send_task, ping_task},
-                    return_when=asyncio.FIRST_EXCEPTION,
+                    return_when=asyncio.FIRST_COMPLETED,  # team10
                 )
 
                 for task in pending:

@@ -2,7 +2,9 @@
 # Copyright (c) 2014-2026 William Edwards <shadowapex@gmail.com>, Benjamin Bean <superman2k5@gmail.com>
 from __future__ import annotations
 
+import ipaddress  # team10
 from collections.abc import Callable, Generator
+from functools import partial  # team10
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pygame_menu.menu import Menu
@@ -55,6 +57,8 @@ class MultiplayerMenu(PygameMenuState):
             )
             return
 
+        server = self.network.server  # team10
+        server.server.start_listening(server.server_port)  # team10: was done in TuxemonServer.__init__
         self.network.server.listening = True
         self.network.client.connect_to_host(
             "127.0.0.1",
@@ -74,8 +78,26 @@ class MultiplayerMenu(PygameMenuState):
     def join_by_ip(self) -> None:
         """Pushes an input menu to get the IP/Port from the user."""
         self.client.push_state(
-            "InputMenu", prompt=T.translate("multiplayer_join_prompt")
+            "InputMenu", prompt=T.translate("multiplayer_join_prompt"),  # team10: added comma
+            callback=self._join_address,  # team10: the typed address was dropped
         )
+
+    def _join_address(self, raw: str) -> None:  # team10
+        """team10: connect to 'IP' or 'IP-port' ('-': the input menu has no ':')."""
+        assert self.network.client  # team10
+        host, _, port_text = raw.strip().partition("-")  # team10
+        port = int(port_text) if port_text.isdigit() else self.network.server.server_port  # team10
+        try:  # team10
+            ipaddress.ip_address(host)  # team10
+            valid = (not port_text or port_text.isdigit()) and 0 < port < 65536  # team10
+        except ValueError:  # team10
+            valid = False  # team10
+        if not valid:  # team10
+            open_dialog(self.client, [T.translate("multiplayer_bad_address")])  # team10
+            return  # team10
+        self.network.client.connect_to_host(host, port)  # team10
+        self.client.remove_state_by_name("MultiplayerMenu")  # team10
+        open_dialog(self.client, [T.format("multiplayer_joining", {"address": f"{host}:{port}"})])  # team10
 
     def join(self) -> None:
         """
@@ -108,11 +130,21 @@ class MultiplayerSelect(PopUpMenu[None]):
         assert self.network.client
         servers = self.network.client.server_list
         if servers:
-            for server in servers:
+            addresses = self.network.client.available_games  # team10
+            for server, (ip, port) in zip(servers, addresses):  # team10
                 label = self.shadow_text(server)
-                yield MenuItem(label, None, None, None)
+                # team10: the item did nothing when selected; now it joins
+                yield MenuItem(label, None, None, partial(self.join, ip, port))  # type: ignore[arg-type]  # team10
         else:
             label = self.shadow_text(T.translate("multiplayer_no_servers"))
             item = MenuItem(label, None, None, None)
             item.enabled = False
             yield item
+
+    def join(self, ip: str, port: int) -> None:  # team10
+        """team10: connect to the selected server, like Join Game does."""
+        assert self.network.client  # team10
+        self.network.client.connect_to_host(ip, port)  # team10
+        self.client.remove_state_by_name("MultiplayerSelect")  # team10
+        self.client.remove_state_by_name("MultiplayerMenu")  # team10
+        open_dialog(self.client, [T.format("multiplayer_joining", {"address": f"{ip}:{port}"})])  # team10
