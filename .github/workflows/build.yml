@@ -32,6 +32,9 @@ jobs:
   publish:
     needs: [flatpak, build_installer_windows, docs]
     runs-on: ubuntu-latest # does not matter which
+    # Creating or updating the release needs write access to the repository.
+    permissions:
+      contents: write
     # a prerelase is created when pushing to master
     # a release is created when a tag will be set
     # last condition is the same as IS_RELEASE,
